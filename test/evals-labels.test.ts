@@ -112,9 +112,13 @@ describe("matching", () => {
   });
 
   it("reads answer grades and spots declined answers", () => {
-    const g = parseAnswerJudge('{"grades": {"Q1": "PASS", "Q2": "fail"}}', ["Q1", "Q2"])!;
-    expect(g.get("Q1")).toBe(true);
-    expect(g.get("Q2")).toBe(false);
+    const g = parseAnswerJudge(
+      '{"grades": {"Q1": {"grade": "PASS", "declined": false}, "Q2": {"grade": "PASS", "declined": true}, "Q3": "fail"}}',
+      ["Q1", "Q2", "Q3"],
+    )!;
+    expect(g.get("Q1")).toEqual({ pass: true, declined: false });
+    expect(g.get("Q2")).toEqual({ pass: true, declined: true });
+    expect(g.get("Q3")).toEqual({ pass: false });
     expect(looksLikeAbstention("The sessions do not mention a database migration.")).toBe(true);
     expect(looksLikeAbstention("We moved it to the new store.")).toBe(false);
   });
