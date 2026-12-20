@@ -357,6 +357,25 @@ Each drifted learning is labeled `[global]` or `[project]` so you can see where 
 - **File churn detection** — flags planning-related learnings when wasted edits recur
 - **Enrichment parsing** — reads `Recurring` sections from LLM-enriched retros
 
+### `sheal eval`
+
+Score sheal itself on sessions where the truth is known: a synthetic dataset
+(seeded, in each agent's real on-disk format, with planted asks, mistakes,
+learnings, poisoned instructions and noise) or your own labelled sessions.
+
+```bash
+sheal eval                                    # deterministic suites, no model calls
+sheal eval --suite model --runs 3             # model suites via your agent CLI (max 150 calls)
+sheal eval --suite asks-review --data review.jsonl   # your review of a sheal asks run
+sheal eval compare                            # diff the two latest reports
+sheal eval generate ./eval-data               # write the synthetic dataset
+```
+
+Reports go to `.sheal/evals/<timestamp>/` as markdown and JSON. CI runs the
+deterministic suites on every pull request against `evals/baseline.json`.
+See [EVALS.md](EVALS.md) for what each suite measures, the labels format, and
+how to read the numbers.
+
 ### `sheal learn`
 
 Manage ADR-style session learnings. Learnings are stored as individual markdown files with frontmatter metadata.
