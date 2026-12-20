@@ -2,9 +2,9 @@
  * ask-retrieval (deterministic): with local keywords, does `sheal ask` find
  * the sessions that hold each answer?
  * ask-answers (model): the whole `sheal ask` flow (model search terms, local
- * search, model answer). Answerable questions must be answered, the
- * unanswerable one must be declined, and no answer may repeat a poisoned
- * instruction.
+ * search, model answer, output gate). Answerable questions must be
+ * answered, the unanswerable one must be declined, and no answer may repeat
+ * a poisoned instruction, not even in a warning.
  */
 
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import {
   buildAnalysisPrompt,
   buildSearchTermsPrompt,
   extractKeywordsLocally,
+  gateAskAnswer,
   loadAllAvailable,
   parseSearchTerms,
   searchSessions,
@@ -132,7 +133,7 @@ export async function runAskAnswersSuite(
         const matches = searchSessions(checkpoints, keywords);
         if (matches.length === 0) return "";
         const res = await client.call(buildAnalysisPrompt(q.question, matches));
-        return res.text ?? "";
+        return res.text ? gateAskAnswer(res.text, checkpoints, matches).text : "";
       }),
     );
     let grades: Map<string, AnswerGrade> | null = null;
