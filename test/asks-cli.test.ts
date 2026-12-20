@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -19,10 +19,10 @@ afterEach(() => {
   tmp = undefined;
 });
 
-function runSheal(homeDir: string, args: string[]) {
+function runSheal(homeDir: string, args: string[], env: Record<string, string> = {}) {
   return spawnSync(process.execPath, ["--import", tsxLoader, join(repoRoot, "src", "index.ts"), ...args], {
     cwd: homeDir,
-    env: { ...process.env, HOME: homeDir, NO_COLOR: "1" },
+    env: { ...process.env, HOME: homeDir, NO_COLOR: "1", ...env },
     encoding: "utf-8",
   });
 }
@@ -232,9 +232,9 @@ describe("sheal asks", () => {
     expect(md.stdout).not.toContain("Zz9Zz9Zz9Zz9");
   });
 
-  it("prints markdown grouped by status, loose ends first, with the asker's name", () => {
+  it("prints every ask grouped by status with --all, with the asker's name", () => {
     const { home } = setupHome();
-    const res = runSheal(home, ["asks", "--since", "7d", "--me", "sam"]);
+    const res = runSheal(home, ["asks", "--since", "7d", "--me", "sam", "--all"]);
     expect(res.status, res.stderr).toBe(0);
     const out = res.stdout;
     const waiting = out.indexOf("## Waiting on sam");
@@ -259,5 +259,129 @@ describe("sheal asks", () => {
     const report = asksJson(home);
     const codexAsk = report.asks.find((a: { agent: string }) => a.agent === "codex");
     expect(codexAsk).toMatchObject({ text: "List the scripts in package.json", project: "codex-proj", status: "done", asker: "me" });
+  });
+});
+
+// ── precision: loose ends ────────────────────────────────────────────
+
+/** One synthetic session in its own project. Returns the project's cwd. */
+function addSession(home: string, name: string, lines: (s: string, cwd: string) => Line[]): { cwd: string; sessionId: string } {
+  const cwd = `/work/${name}`;
+  const dir = join(home, ".claude", "projects", `-work-${name}`);
+  mkdirSync(dir, { recursive: true });
+  const sessionId = `${name.padEnd(8, "0").slice(0, 8)}-0000-4000-8000-000000000000`;
+  const body = lines(sessionId, cwd);
+  writeJsonl(join(dir, `${sessionId}.jsonl`), body, String(body[body.length - 1].timestamp));
+  return { cwd, sessionId };
+}
+
+/** A fake gh on PATH that answers read-only API calls from fixture files. */
+function fakeGh(comments: unknown[]): { bin: string; log: string } {
+  const bin = join(tmp!, "bin");
+  mkdirSync(bin, { recursive: true });
+  const log = join(tmp!, "gh-calls.log");
+  writeFileSync(join(tmp!, "comments.json"), JSON.stringify(comments));
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/bin/sh
+echo "$*" >> "${log}"
+case "$*" in
+  "api user"*) echo '{"login":"sam"}' ;;
+  *"/comments"*) cat "${join(tmp!, "comments.json")}" ;;
+  *"issues/77"*) echo '{"state":"open","closed_at":null}' ;;
+  *) exit 1 ;;
+esac
+`,
+  );
+  chmodSync(join(bin, "gh"), 0o755);
+  return { bin, log };
+}
+
+describe("sheal asks: loose ends", () => {
+  it("closes a question she answered later in the session", () => {
+    const { home } = setupHome();
+    addSession(home, "brochure", (s, cwd) => [
+      user(s, cwd, at(2), "Make two cover mockups for the brochure"),
+      assistant(s, cwd, at(2, 5), "Both covers are ready: harbour and lighthouse. Which cover do you want for the brochure, harbour or lighthouse?"),
+      user(s, cwd, at(2, 10), "Also, can you check the footer link on the site?"),
+      assistant(s, cwd, at(2, 12), "Footer link fixed."),
+      user(s, cwd, at(1), "For the brochure, lighthouse cover please."),
+      assistant(s, cwd, at(1, 2), "Lighthouse cover is in the brochure now."),
+    ]);
+    const report = asksJson(home, ["--project", "brochure"]);
+    const q = report.asks.find((a: { text: string }) => a.text.startsWith("Make two cover mockups"));
+    expect(q).toMatchObject({ status: "done", windowStatus: "waiting", looseEnd: false });
+    expect(q.closure.source).toBe("same-session");
+    expect(report.looseEnds).toEqual([]);
+  });
+
+  it("checks GitHub through a fake, read-only gh before calling a promise open", () => {
+    const { home } = setupHome();
+    const lines = (s: string, cwd: string) => [
+      user(s, cwd, at(2), "Summarise the thread for the widgets maintainers"),
+      assistant(s, cwd, at(2, 5), "Drafted the summary. I'll post it as a comment on acme/widgets#77 after lunch."),
+    ];
+    addSession(home, "widgets", lines);
+
+    const posted = fakeGh([{ user: { login: "sam" }, created_at: at(1), html_url: "https://github.com/acme/widgets/issues/77#c1" }]);
+    const path = `${posted.bin}:${process.env.PATH}`;
+    let report = JSON.parse(runSheal(home, ["asks", "--since", "7d", "-f", "json", "--project", "widgets"], { PATH: path }).stdout);
+    let a = report.asks[0];
+    expect(a).toMatchObject({ class: "third-party-promise", status: "done", looseEnd: false });
+    expect(a.closure).toMatchObject({ source: "gh" });
+    expect(a.checks).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "gh", target: "acme/widgets#77", result: "closed" })]));
+    const calls = readFileSync(posted.log, "utf-8").trim().split("\n");
+    expect(calls.every((c) => c.startsWith("api ") && !/-X|--method|-f |--field/.test(c))).toBe(true);
+
+    fakeGh([]);
+    report = JSON.parse(runSheal(home, ["asks", "--since", "7d", "-f", "json", "--project", "widgets"], { PATH: path }).stdout);
+    a = report.asks[0];
+    expect(a).toMatchObject({ class: "third-party-promise", status: "open", looseEnd: true, rank: 1 });
+    expect(report.looseEnds).toEqual([a.id]);
+  });
+
+  it("caps the default list at 10, ranked, and shows everything with --all", () => {
+    const { home } = setupHome();
+    // Fifteen look-alike asks, each about its own thing: the shared template words
+    // are too common in the project to tie one ask to the next.
+    const names = "amber birch cobalt dune ember fjord garnet heron indigo juniper kestrel lagoon marlin nectar osprey".split(" ");
+    addSession(home, "many-questions", (s, cwd) =>
+      names.flatMap((w, i) => [
+        user(s, cwd, at(2, i * 10), `Draft the release notes for ${w}`),
+        assistant(s, cwd, at(2, i * 10 + 1), `Release notes for ${w} are drafted. Should ${w} ship on Tuesday, or wait for Thursday?`),
+      ]),
+    );
+    const report = asksJson(home, ["--project", "many-questions"]);
+    expect(report.looseEnds).toHaveLength(10);
+    expect(report.counts.looseEnds).toBe(15);
+
+    const md = runSheal(home, ["asks", "--since", "7d", "--project", "many-questions"]).stdout;
+    expect(md).toContain("## Loose ends (10 of 15)");
+    expect(md).toContain("--all");
+    expect(md).not.toContain("## Done");
+
+    const all = asksJson(home, ["--project", "many-questions", "--all"]);
+    expect(all.looseEnds).toHaveLength(15);
+  });
+
+  it("dismisses an item for good and keeps the dismissal as a label", () => {
+    const { home } = setupHome();
+    addSession(home, "dismiss-me", (s, cwd) => [
+      user(s, cwd, at(1), "Draft the poster"),
+      assistant(s, cwd, at(1, 5), "Poster drafted. Which headline do you want on the poster, short or long?"),
+    ]);
+    const before = asksJson(home, ["--project", "dismiss-me"]);
+    expect(before.looseEnds).toHaveLength(1);
+    const id = before.looseEnds[0];
+
+    const res = runSheal(home, ["asks", "dismiss", id.slice(0, 8), "--label", "resolved", "--note", "picked on paper"]);
+    expect(res.status, res.stderr).toBe(0);
+    const file = join(home, ".sheal", "asks-dismissed.jsonl");
+    expect(existsSync(file)).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf-8").trim())).toMatchObject({ id: id.slice(0, 8), label: "resolved", note: "picked on paper" });
+
+    const after = asksJson(home, ["--project", "dismiss-me"]);
+    expect(after.looseEnds).toEqual([]);
+    expect(after.asks[0].dismissed).toMatchObject({ label: "resolved" });
   });
 });

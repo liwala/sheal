@@ -17,6 +17,12 @@ export interface AsksReport {
   judged: boolean;
   scans: AgentScan[];
   asks: Ask[];
+  /** Ranked loose ends, capped unless `all`. */
+  looseEnds?: Ask[];
+  /** Loose ends before the cap. */
+  looseEndsTotal?: number;
+  /** Show everything: every loose end, and every ask grouped by status. */
+  all?: boolean;
 }
 
 function oneLine(text: string): string {
@@ -50,7 +56,9 @@ function counts(asks: Ask[], me: string) {
     byAsker[label] = (byAsker[label] ?? 0) + 1;
     byStatus[a.status]++;
   }
-  return { total: asks.length, byAsker, byStatus };
+  const byClass: Record<string, number> = {};
+  for (const a of asks) if (a.class) byClass[a.class] = (byClass[a.class] ?? 0) + 1;
+  return { total: asks.length, byAsker, byStatus, byClass };
 }
 
 export function formatAsksJSON(report: AsksReport): string {
@@ -65,6 +73,9 @@ export function formatAsksJSON(report: AsksReport): string {
     subagent: a.subagent
       ? { ...a.subagent, description: a.subagent.description ? redactSecrets(a.subagent.description) : undefined }
       : undefined,
+    closure: a.closure ? { ...a.closure, evidence: redactSecrets(a.closure.evidence) } : undefined,
+    checks: a.checks?.map((c) => ({ ...c, target: redactSecrets(c.target), evidence: redactSecrets(c.evidence) })),
+    dismissed: a.dismissed?.note ? { ...a.dismissed, note: redactSecrets(a.dismissed.note) } : a.dismissed,
   }));
   return JSON.stringify(
     {
@@ -73,8 +84,9 @@ export function formatAsksJSON(report: AsksReport): string {
       me: report.me,
       project: report.project,
       judged: report.judged,
-      counts: counts(report.asks, report.me),
+      counts: { ...counts(report.asks, report.me), looseEnds: report.looseEndsTotal ?? 0 },
       scans: report.scans,
+      looseEnds: (report.looseEnds ?? []).map((a) => a.id),
       asks,
     },
     null,
@@ -100,6 +112,33 @@ function fmtTime(iso: string): string {
   return iso.slice(0, 16).replace("T", " ");
 }
 
+const CLASS_LABEL: Record<string, string> = {
+  "third-party-promise": "promise to someone else",
+  commitment: "commitment",
+  "blocking-decision": "decision waiting on",
+  offer: "offer",
+  none: "",
+};
+
+/** Short enough to type into `sheal asks dismiss`, long enough to be unique. */
+function shortId(id: string): string {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(id) ? id.slice(0, 8) : id;
+}
+
+function looseEndLines(a: Ask, me: string): string[] {
+  const label = a.class === "blocking-decision" ? `${CLASS_LABEL[a.class]} ${me}` : CLASS_LABEL[a.class ?? "none"];
+  const session = a.parentSessionId ? `\`${a.parentSessionId.slice(0, 8)}\` subagent` : `\`${a.sessionId.slice(0, 8)}\``;
+  const lines = [
+    `${a.rank ?? "-"}. **${label}** · ${fmtTime(a.timestamp)} · ${a.agent} · ${a.project} · ${session} · id \`${shortId(a.id)}\``,
+    `   - Ask: ${redactSecrets(head(a.text, 240))}`,
+    `   - Last reply: ${a.evidence ? redactSecrets(tail(a.evidence, 280)) : "(none)"}`,
+    `   - Why open: ${redactSecrets(a.reason)}`,
+  ];
+  const seen = (a.checks ?? []).filter((c) => c.result !== "skipped");
+  if (seen.length > 0) lines.push(`   - Checked: ${seen.map((c) => redactSecrets(c.evidence)).join("; ")}`);
+  return lines;
+}
+
 export function formatAsksMarkdown(report: AsksReport): string {
   const { me } = report;
   const c = counts(report.asks, me);
@@ -117,6 +156,37 @@ export function formatAsksMarkdown(report: AsksReport): string {
   const missing = report.scans.filter((s) => !s.available);
   if (missing.length > 0) {
     lines.push(`- Not scanned: ${missing.map((s) => `${s.agent} (${s.error ?? "unavailable"})`).join(", ")}`);
+  }
+
+  const loose = report.looseEnds ?? [];
+  const total = report.looseEndsTotal ?? loose.length;
+  const closed = report.asks.filter((a) => a.closure).length;
+  const offers = report.asks.filter((a) => a.class === "offer").length;
+  const dismissed = report.asks.filter((a) => a.dismissed).length;
+  lines.push("");
+  lines.push(`## Loose ends (${loose.length < total ? `${loose.length} of ${total}` : total})`);
+  lines.push("");
+  lines.push(
+    "Open on two signals: the rules say a promise, a commitment or a decision is open, and nothing later in the chat or the world closed it. Promises to other people first.",
+  );
+  if (loose.length === 0) lines.push("", "None.");
+  for (const a of loose) {
+    lines.push("");
+    lines.push(...looseEndLines(a, me));
+  }
+  lines.push("");
+  lines.push(
+    `Not listed: ${closed} closed later, ${offers} offers (never loose ends; unanswered ones drop quietly after 3 days)` +
+      (dismissed > 0 ? `, ${dismissed} dismissed` : "") +
+      ".",
+  );
+  if (!report.all) {
+    lines.push(
+      `${loose.length < total ? `Showing the top ${loose.length}. ` : ""}Run with --all for every loose end and every ask by status. ` +
+        "Settled one elsewhere? `sheal asks dismiss <id>`.",
+    );
+    lines.push("");
+    return lines.join("\n");
   }
 
   for (const status of STATUS_ORDER) {

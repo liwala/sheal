@@ -21,6 +21,10 @@ import {
 import { classifyClaudeUserEntry, classifyCodexUserText } from "./classify.js";
 import { buildAsks } from "./status.js";
 import type { Asker, AskStatus, BuiltAsk, ConversationEvent } from "./status.js";
+import type { ItemClass } from "./items.js";
+import type { Closure, TimelineEntry } from "./closure.js";
+import type { WorldCheck } from "./world.js";
+import { JUDGE_PROMPT_HEAD } from "./judge.js";
 
 export interface Ask {
   id: string;
@@ -44,6 +48,22 @@ export interface Ask {
   judgedBy: "heuristic" | "haiku";
   /** What the same asker said next in the session. Used for judging; not printed. */
   next?: string;
+  /** When the last reply (the evidence) was written. */
+  evidenceAt?: string;
+  /** The status from this session's window alone, before reading to the end. */
+  windowStatus?: AskStatus;
+  /** What kind of loose end it left: a promise, a commitment, a blocking decision, an offer, or none. */
+  class?: ItemClass;
+  /** What closed it later: a message, a report, or a check of the world. */
+  closure?: Closure;
+  /** World checks that ran, with what each one saw. */
+  checks?: WorldCheck[];
+  /** She dismissed it with `sheal asks dismiss`. */
+  dismissed?: { at: string; label?: string; note?: string };
+  /** Open on both signals: the rules, and no closure found. */
+  looseEnd?: boolean;
+  /** Place in the loose-end list, when it made the list. */
+  rank?: number;
 }
 
 export interface AgentScan {
@@ -66,6 +86,8 @@ export interface CollectOptions {
 export interface CollectResult {
   asks: Ask[];
   scans: AgentScan[];
+  /** Her messages and agent replies since the window opened, in every project, for reading to the end. */
+  timeline: TimelineEntry[];
 }
 
 const DEFAULT_ACTIVE_WITHIN_MS = 10 * 60_000;
@@ -75,9 +97,10 @@ const MAX_TEXT = 4000;
 export async function collectAsks(opts: CollectOptions): Promise<CollectResult> {
   const asks: Ask[] = [];
   const scans: AgentScan[] = [];
+  const timeline: TimelineEntry[] = [];
 
   try {
-    const claude = await collectClaude(opts);
+    const claude = await collectClaude(opts, timeline);
     asks.push(...claude.asks);
     scans.push({ agent: "claude-code", available: true, sessions: claude.sessions });
   } catch (e) {
@@ -85,7 +108,7 @@ export async function collectAsks(opts: CollectOptions): Promise<CollectResult> 
   }
 
   try {
-    const codex = collectCodex(opts);
+    const codex = collectCodex(opts, timeline);
     asks.push(...codex.asks);
     scans.push({ agent: "codex", available: true, sessions: codex.sessions });
   } catch (e) {
@@ -93,7 +116,25 @@ export async function collectAsks(opts: CollectOptions): Promise<CollectResult> 
   }
 
   asks.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-  return { asks, scans };
+  return { asks, scans, timeline };
+}
+
+/** Keep what can close an ask later: her messages and agent replies since the window opened. */
+function addToTimeline(
+  timeline: TimelineEntry[],
+  events: ConversationEvent[],
+  since: Date,
+  where: { sessionId: string; agent: string; subagent: boolean; project: string },
+): void {
+  const from = since.toISOString();
+  for (const e of events) {
+    if (e.ts < from) continue;
+    if (e.type === "ask" && (e.asker === "me" || e.asker === "forwarded")) {
+      timeline.push({ ts: e.ts, role: "her", text: e.text, ...where });
+    } else if (e.type === "assistant-text" && e.text.trim()) {
+      timeline.push({ ts: e.ts, role: "assistant", text: e.text, ...where });
+    }
+  }
 }
 
 function errorMessage(e: unknown): string {
@@ -165,6 +206,8 @@ async function readClaudeTranscript(path: string, mode: "main" | "subagent"): Pr
         events.push({ type: "interrupt", ts });
         continue;
       }
+      // sheal's own judge runs are not asks of hers.
+      if (c.text.startsWith(JUDGE_PROMPT_HEAD)) continue;
       let asker: Asker = c.kind;
       if (mode === "subagent" && (c.kind === "me" || c.kind === "forwarded")) asker = "agent";
       events.push({
@@ -230,7 +273,7 @@ function readSubagentMeta(jsonlPath: string): SubagentMeta {
   }
 }
 
-async function collectClaude(opts: CollectOptions): Promise<{ asks: Ask[]; sessions: number }> {
+async function collectClaude(opts: CollectOptions, timeline: TimelineEntry[]): Promise<{ asks: Ask[]; sessions: number }> {
   const now = (opts.now ?? new Date()).getTime();
   const activeWithin = opts.activeWithinMs ?? DEFAULT_ACTIVE_WITHIN_MS;
   const sinceMs = opts.since.getTime();
@@ -264,6 +307,7 @@ async function collectClaude(opts: CollectOptions): Promise<{ asks: Ask[]; sessi
       const cwd = transcript.cwd ?? project.projectPath;
       // The session's own cwd names the project better than a guess from the slug.
       const projectName = transcript.cwd ? basename(transcript.cwd) : project.name;
+      addToTimeline(timeline, transcript.events, opts.since, { sessionId, agent: "claude-code", subagent: false, project: projectName });
       const built = buildAsks(transcript.events, {
         sessionActive: now - mtime < activeWithin,
         includeAutomation: opts.includeAutomation,
@@ -294,6 +338,12 @@ async function collectClaude(opts: CollectOptions): Promise<{ asks: Ask[]; sessi
           includeAutomation: opts.includeAutomation,
         });
         const agentId = basename(sub, ".jsonl").replace(/^agent-/, "");
+        addToTimeline(timeline, subTranscript.events, opts.since, {
+          sessionId: `${sessionId}/${agentId}`,
+          agent: "claude-code",
+          subagent: true,
+          project: projectName,
+        });
         for (const b of subBuilt.filter((a) => inWindow(a.ts, opts.since, opts.until))) {
           asks.push(
             toAsk(b, {
@@ -350,12 +400,13 @@ function toAsk(
     evidence: b.evidence,
     judgedBy: "heuristic",
     next: b.next,
+    evidenceAt: b.evidenceAt,
   };
 }
 
 // ── Codex ────────────────────────────────────────────────────────────
 
-function collectCodex(opts: CollectOptions): { asks: Ask[]; sessions: number } {
+function collectCodex(opts: CollectOptions, timeline: TimelineEntry[]): { asks: Ask[]; sessions: number } {
   const asks: Ask[] = [];
   let sessions = 0;
   const now = (opts.now ?? new Date()).getTime();
@@ -386,6 +437,7 @@ function collectCodex(opts: CollectOptions): { asks: Ask[]; sessions: number } {
         }
       }
       if (last < opts.since.getTime()) continue;
+      addToTimeline(timeline, events, opts.since, { sessionId: info.sessionId, agent: "codex", subagent: false, project: project.name });
 
       const built = buildAsks(events, { sessionActive: now - last < activeWithin, includeAutomation: opts.includeAutomation });
       const inRange = built.filter((a) => inWindow(a.ts, opts.since, opts.until));

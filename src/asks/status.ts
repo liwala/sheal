@@ -33,6 +33,8 @@ export interface BuiltAsk {
   followUps: string[];
   /** What the same asker said next in this session, if anything (context for a second opinion). */
   next?: string;
+  /** When the evidence was written. */
+  evidenceAt?: string;
 }
 
 export interface BuildOptions {
@@ -128,6 +130,11 @@ function lastAssistantText(w: ConversationEvent[]): string | undefined {
   return i >= 0 ? (w[i] as { text: string }).text : undefined;
 }
 
+function lastAssistantTs(w: ConversationEvent[]): string | undefined {
+  const i = lastIndex(w, (e) => e.type === "assistant-text" && e.text.trim().length > 0);
+  return i >= 0 ? w[i].ts : undefined;
+}
+
 // ── status ───────────────────────────────────────────────────────────
 
 type Verdict = { status: AskStatus; reason: string } | { inherit: true; reason: string };
@@ -177,6 +184,7 @@ function toBuilt(thread: Thread, status: AskStatus, reason: string, next?: Threa
     status,
     reason,
     evidence: lastAssistantText(thread.window) ?? "",
+    evidenceAt: lastAssistantTs(thread.window),
     followUps: thread.followUps,
   };
 }

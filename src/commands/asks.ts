@@ -6,9 +6,11 @@
 import chalk from "chalk";
 import { parseWindow } from "../digest/loader.js";
 import { collectAsks } from "../asks/loader.js";
-import { judgeAsks } from "../asks/judge.js";
+import { confirmLooseEnds, judgeAsks } from "../asks/judge.js";
 import { formatAsksJSON, formatAsksMarkdown } from "../asks/format.js";
 import type { AsksReport } from "../asks/format.js";
+import { rankLooseEnds, refineAsks } from "../asks/refine.js";
+import { addDismissal, dismissalsPath, loadDismissals } from "../asks/dismiss.js";
 
 export interface AsksOptions {
   since: string;
@@ -18,6 +20,12 @@ export interface AsksOptions {
   automation?: boolean;
   me?: string;
   judge?: boolean;
+  /** Every loose end, and every ask by status. */
+  all?: boolean;
+  /** Check GitHub, git and files (default on). */
+  world?: boolean;
+  /** Also check board threads through `.board/board show`. */
+  board?: boolean;
 }
 
 export async function runAsks(options: AsksOptions): Promise<void> {
@@ -48,7 +56,7 @@ export async function runAsks(options: AsksOptions): Promise<void> {
   }
 
   log(`Scanning agent sessions for asks since ${since.toISOString().slice(0, 16).replace("T", " ")} UTC...`);
-  const { asks, scans } = await collectAsks({
+  const { asks, scans, timeline } = await collectAsks({
     since,
     until,
     project: options.project,
@@ -58,12 +66,31 @@ export async function runAsks(options: AsksOptions): Promise<void> {
   log(`Found ${asks.length} asks.`);
 
   let judged = false;
-  if (options.judge && asks.length > 0) {
+  // With --all every status is on show, so Haiku also gives its view of each one.
+  if (options.judge && options.all && asks.length > 0) {
     log("Asking Haiku for a second opinion on each status...");
     const result = await judgeAsks(asks, { log });
     judged = result.judged > 0;
     if (!judged) log("Haiku was not reachable through the claude CLI; kept the heuristic statuses.");
-    else if (result.failedBatches > 0) log(`${result.failedBatches} batches failed; those asks keep heuristic statuses.`);
+  }
+
+  log("Reading to the end of each thread, and checking the world for what asks name...");
+  const refined = refineAsks(asks, timeline, {
+    until,
+    cap: options.all ? null : undefined,
+    dismissals: loadDismissals(),
+    world: options.world === false ? false : { board: options.board ? {} : false },
+  });
+  log(`${refined.looseEndsTotal} loose ends by the rules.`);
+
+  if (options.judge && refined.looseEndsTotal > 0) {
+    log("Asking Haiku to read what came after each one...");
+    const result = await confirmLooseEnds(refined.asks, timeline, { log });
+    judged = judged || result.judged > 0;
+    if (result.judged === 0) log("Haiku was not reachable through the claude CLI; kept the rule-based list.");
+    else if (result.failedBatches > 0) log(`${result.failedBatches} batches failed; those keep the rule-based answer.`);
+    Object.assign(refined, rankLooseEnds(refined.asks, options.all ? null : undefined));
+    log(`${refined.looseEndsTotal} loose ends after Haiku's look.`);
   }
 
   const report: AsksReport = {
@@ -73,7 +100,28 @@ export async function runAsks(options: AsksOptions): Promise<void> {
     project: options.project,
     judged,
     scans,
-    asks,
+    asks: refined.asks,
+    looseEnds: refined.looseEnds,
+    looseEndsTotal: refined.looseEndsTotal,
+    all: options.all,
   };
   console.log(format === "json" ? formatAsksJSON(report) : formatAsksMarkdown(report));
+}
+
+export interface DismissOptions {
+  id: string;
+  label?: string;
+  note?: string;
+}
+
+/** `sheal asks dismiss <id>`: settle a loose end for good. The dismissal doubles as a label. */
+export function runAsksDismiss(options: DismissOptions): void {
+  const id = options.id.trim();
+  if (id.length < 8) {
+    console.error(`Give at least 8 characters of the ask id (got "${id}").`);
+    process.exitCode = 1;
+    return;
+  }
+  addDismissal({ id, at: new Date().toISOString(), label: options.label || "dismissed", note: options.note });
+  console.log(`Dismissed ${id}. It will not come back as a loose end. (${dismissalsPath()})`);
 }
