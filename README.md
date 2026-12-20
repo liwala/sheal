@@ -134,7 +134,7 @@ sheal retro --prompt               # Output raw prompt (pipe to any LLM)
 sheal retro --format json          # JSON output
 ```
 
-The `--enrich` flag invokes an agent CLI to perform deep analysis on top of the static retro. The agent extracts rules and offers to save them as learnings. Results are cached at `.sheal/retros/`.
+The `--enrich` flag invokes an agent CLI to perform deep analysis on top of the static retro. The agent extracts rules and offers to save them as learnings. Results are cached at `.sheal/retros/`. Rules that came from text you did not type and the agent did not write are held back for review instead (see [Untrusted text](#untrusted-text)).
 
 ### `sheal ask <question>`
 
@@ -334,7 +334,7 @@ The window is by message time, not session start, so a session that has been run
 Who asked:
 
 - `me` (or your `--me` label): text you typed, slash commands you ran, and pasted text in your own voice, such as dictation.
-- `forwarded`: a message that is only text from elsewhere (a chat export, an email, command output), or comments other people left on your pages. A request inside it is not yours.
+- Text from elsewhere (a chat export, an email, command output, comments other people left on your pages) is never an ask, even when it holds a request. A message that is only such text closes the ask before it and is not listed; text pasted along with your own words is noted as "pasted or forwarded text (not shown)".
 - `agent`: a subagent brief or a coordinator message from one agent to another (linked to the parent session), or the prompt of a headless `claude -p` run.
 - `automation`: task notifications and other background events. Hidden unless you pass `--automation`.
 
@@ -566,6 +566,46 @@ Agent Configuration (CLAUDE.md, .cursorrules, etc.)
     v
 Next Session (fewer mistakes)
 ```
+
+## Untrusted text
+
+Session logs mix your words and the agent's with text from elsewhere, and
+any of it can carry an instruction someone planted. sheal's output is read
+by people and by other agents, so text you did not type and the agent did
+not write never becomes a learning, a rule or CLAUDE.md/AGENTS.md
+suggestion, a digest category, an ask, or a command recommended in an
+answer.
+
+What counts as untrusted: pasted or forwarded content (`<pasted_content>`,
+other people's comments, `--- pasted ---` blocks, quoted or fenced text,
+text after a line like "Summarise these notes:", lines addressed to "AI
+agents"), tool results, fetched web pages, PR and issue comments, subagent
+reports, and what the agent tool injects (system reminders, task
+notifications, compaction summaries, hook and command output).
+
+How:
+
+- **Provenance.** The session readers tag every piece of text with who
+  wrote it (you, the agent, a tool, a web page, forwarded text, the agent
+  tool), from Claude Code's own flags first and text patterns second.
+- **Fences.** When a prompt needs untrusted text as evidence (tool errors in
+  a retro, excerpts in `sheal ask`), it goes in an `<untrusted-data>` block
+  that the text cannot close, with a line saying it is data.
+- **An output gate.** After the model, a rule that names a command, flag
+  value, URL or host first seen in untrusted text, or copies untrusted text,
+  is held back: `sheal retro` prints it under "Held back (came from
+  untrusted text, needs review)", redacted, saves it to
+  `.sheal/quarantine/`, and never saves it as a draft. `sheal ask` answers
+  keep their text but withhold such commands and links, warnings included.
+
+Not covered yet: text you pasted inline with no marker, delimiter or lead-in
+reads as yours; a planted idea paraphrased without its command or wording
+passes the gate; learnings and retros saved before this change are not
+rechecked, and `sheal rules` injects active learnings as they are; Amp
+threads (diffs only) and Entire `prompt.txt` prompts are not split; Gemini
+entries are tagged, but sheal cannot read current Gemini sessions and has
+no Antigravity reader, so neither is measured; the asks judge's reasons are
+not gated.
 
 ## Configuration
 
