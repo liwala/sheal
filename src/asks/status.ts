@@ -71,6 +71,12 @@ const CONTINUE = /^\s*(continue|go on|keep going|carry on|resume|proceed|go ahea
 const ANSWER_START =
   /^\s*(y(es|eah|ep|up)|sure|ok(ay)?|go\b|go ahead|do it|please( do)?|sounds good|lgtm|ship it|push( it)?|merge( it)?|approved?|confirm(ed)?|no(pe)?\b|not (now|yet)|later|both|neither|all of (them|it)|option\s*\w|continue|proceed|thanks?\b|thank you|thx|ty\b|perfect|great|nice|cool|awesome|love it|done\b|did it|ran it|it worked|worked\b|fixed\b|signed in|logged in|allowed\b|installed\b|restarted\b|posted\b|i posted|it'?s (done|in|up|on)\b|all done|one\b|two\b|first\b|\(?[a-d1-9]\)|[a-d1-9]\s*([.:,]|$)|[a-d]\s+(please|and|then|yes|no|but|is|for)\b|(i think|i'd say|i'd go with|i pick|go with|let'?s (go with|do)) \(?[a-d1-9]\b)/i;
 
+/** A short answer or a continuation ("yes", "go on", "thanks"): a reply, not a new ask. */
+export function isShortReply(text: string): boolean {
+  const t = text.trim();
+  return (t.length <= 40 && ANSWER_START.test(t)) || (t.length <= 60 && CONTINUE.test(t));
+}
+
 const OFFER =
   /\b(want me to|shall i|should i|do you want|would you like|let me know|your call|say ["'\u201c]?(go|yes|the word|ok|when)\b|please confirm|can you confirm|confirm (whether|if|which|to proceed)|once you confirm|if you confirm|ok to (proceed|push|merge|send|publish|delete|run|go|ship)|okay to|waiting (on|for) (you|your)|ready when you are|pick (one|which)|which (one|option) do you|or should i|up to you|need your (ok|go|call|decision|input|approval|review)|tell me (when|and|if|which|what|once|how)|send me (the|a|your|it|them)|when you('re| are) (ready|back|done)|once you('ve| have)|over to you|your (turn|step|move))/i;
 /** "confirm:" as a label for her, at the start of a line or sentence, not quoted. */

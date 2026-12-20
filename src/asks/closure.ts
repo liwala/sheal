@@ -35,9 +35,11 @@ export interface Closure {
   sessionId?: string;
 }
 
-const DONE =
+/** A sentence that reports something done. */
+export const DONE =
   /\b(done|finished|completed?|published|posted|merged|opened|created|pushed|fixed|shipped|delivered|sent|scheduled|filed|added|updated|landed|closed|resolved|installed|committed|wrote|written|saved|is live|are live|went out|works now|working now|passed|built|deployed|uploaded|replied|commented|reported|picked|chose|chosen|decided|switched|in place|is in|are in|went with|ran|it worked|answered)\b/i;
-const NOT_YET =
+/** A sentence that says it is not done yet. */
+export const NOT_YET =
   /\b(still (running|working|going|in progress|waiting|open|pending)|not (yet|done|finished)|I'll|I will|when it finishes|once it finishes|in progress|haven't|hasn't|didn't|failed|blocked)\b/i;
 /** Her saying it happened. */
 const HER_DONE = /\b(done|did it|i did|posted|sent|merged|published|it worked|works|fixed|replied|answered|went with|i picked|i chose)\b/i;
