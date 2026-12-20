@@ -36,7 +36,7 @@ export function foldPromises(events: PromiseEvent[]): PromiseState {
   const ordered = events.map((e, i) => ({ e, i })).sort((x, y) => x.e.at.localeCompare(y.e.at) || x.i - y.i);
   const items = new Map<string, PromiseItem>();
   const runs = new Map<string, SessionRun>();
-  const sessions = new Set<string>();
+  const sessions = new Map<string, string>();
   /** Repo and cwd of each session, for reference matching from its turns. */
   const where = new Map<string, { repo?: string; cwd?: string }>();
 
@@ -56,7 +56,7 @@ export function foldPromises(events: PromiseEvent[]): PromiseState {
   const isOpen = (id: string) => items.get(id)?.status === "open";
 
   for (const { e } of ordered) {
-    if ("session" in e && e.session) sessions.add(e.session);
+    if ("session" in e && e.session && !sessions.has(e.session)) sessions.set(e.session, e.at);
 
     if (e.op === "add") {
       if (items.has(e.id)) continue;

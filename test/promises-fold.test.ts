@@ -203,6 +203,7 @@ describe("her words and explicit closing", () => {
 
   it("knows which sessions the hooks saw", () => {
     const state = foldPromises([add("p-a", 0), { ...turn(5), session: "sess-9" } as PromiseEvent]);
-    expect([...state.sessions].sort()).toEqual(["sess-1", "sess-9"]);
+    expect([...state.sessions.keys()].sort()).toEqual(["sess-1", "sess-9"]);
+    expect(state.sessions.get("sess-1")).toBe(t(0));
   });
 });

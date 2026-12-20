@@ -26,7 +26,7 @@ export interface TimelineEntry {
   tokens?: Set<string>;
 }
 
-export type ClosureSource = "same-session" | "later-session" | "other-agent" | "gh" | "git" | "file" | "board" | "judge";
+export type ClosureSource = "same-session" | "later-session" | "other-agent" | "gh" | "git" | "file" | "board" | "judge" | "promise";
 
 export interface Closure {
   source: ClosureSource;

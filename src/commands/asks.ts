@@ -11,6 +11,8 @@ import { formatAsksJSON, formatAsksMarkdown } from "../asks/format.js";
 import type { AsksReport } from "../asks/format.js";
 import { rankLooseEnds, refineAsks } from "../asks/refine.js";
 import { addDismissal, dismissalsPath, loadDismissals } from "../asks/dismiss.js";
+import { applyPromises } from "../promises/asks.js";
+import { loadPromiseState } from "./promise.js";
 
 export interface AsksOptions {
   since: string;
@@ -26,6 +28,8 @@ export interface AsksOptions {
   world?: boolean;
   /** Also check board threads through `.board/board show`. */
   board?: boolean;
+  /** Read promises recorded by the hooks (default on). */
+  promises?: boolean;
 }
 
 export async function runAsks(options: AsksOptions): Promise<void> {
@@ -83,9 +87,21 @@ export async function runAsks(options: AsksOptions): Promise<void> {
   });
   log(`${refined.looseEndsTotal} loose ends by the rules.`);
 
+  if (options.promises !== false) {
+    const state = loadPromiseState({ git: options.world !== false });
+    if (state.items.length > 0) {
+      const applied = applyPromises(refined.asks, state, { project: options.project });
+      refined.asks = [...applied.asks, ...applied.orphans].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+      Object.assign(refined, rankLooseEnds(refined.asks, options.all ? null : undefined));
+      const covered = refined.asks.filter((a) => a.recorded).length;
+      log(`${covered} asks in sessions the promise hooks saw; ${refined.looseEndsTotal} loose ends with the record.`);
+    }
+  }
+
   if (options.judge && refined.looseEndsTotal > 0) {
     log("Asking Haiku to read what came after each one...");
-    const result = await confirmLooseEnds(refined.asks, timeline, { log });
+    // Recorded promises are settled by the record, not by a second opinion.
+    const result = await confirmLooseEnds(refined.asks.filter((a) => !a.recorded), timeline, { log });
     judged = judged || result.judged > 0;
     if (result.judged === 0) log("Haiku was not reachable through the claude CLI; kept the rule-based list.");
     else if (result.failedBatches > 0) log(`${result.failedBatches} batches failed; those keep the rule-based answer.`);

@@ -17,7 +17,9 @@ export function commitClosures(state: PromiseState, exec: Exec = defaultExec): C
 
   const out: CloseEvent[] = [];
   for (const [repo, items] of byRepo) {
-    const since = items.reduce((m, i) => (i.at < m ? i.at : m), items[0].at).slice(0, 10);
+    // A full timestamp: git reads a bare date as that day at the current time of day.
+    const oldest = items.reduce((m, i) => (i.at < m ? i.at : m), items[0].at);
+    const since = new Date(Date.parse(oldest) - 60_000).toISOString();
     const r = exec("git", ["-C", repo, "log", "--all", `--since=${since}`, "--format=%x1e%H%x1f%cI%x1f%s%x1f%B", "-n", "2000"], { timeoutMs: 10_000 });
     if (!r.ok) continue;
     const wanted = new Map(items.map((i) => [i.id, i]));

@@ -80,6 +80,7 @@ export function formatAsksJSON(report: AsksReport): string {
     closure: a.closure ? { ...a.closure, evidence: redactSecrets(a.closure.evidence) } : undefined,
     checks: a.checks?.map((c) => ({ ...c, target: redactSecrets(c.target), evidence: redactSecrets(c.evidence) })),
     dismissed: a.dismissed?.note ? { ...a.dismissed, note: redactSecrets(a.dismissed.note) } : a.dismissed,
+    promises: a.promises?.map((p) => ({ ...p, text: redactSecrets(p.text), evidence: p.evidence ? redactSecrets(p.evidence) : undefined })),
   }));
   return JSON.stringify(
     {
@@ -140,6 +141,8 @@ function looseEndLines(a: Ask, me: string): string[] {
   ];
   const seen = (a.checks ?? []).filter((c) => c.result !== "skipped");
   if (seen.length > 0) lines.push(`   - Checked: ${seen.map((c) => redactSecrets(c.evidence)).join("; ")}`);
+  const open = (a.promises ?? []).filter((p) => p.status === "open");
+  if (open.length > 0) lines.push(`   - Recorded: ${open.map((p) => `\`${p.id}\` (${p.by === "me" ? "you" : "agent"}): ${redactSecrets(head(p.text, 160))}`).join("; ")}`);
   return lines;
 }
 
@@ -187,7 +190,7 @@ export function formatAsksMarkdown(report: AsksReport): string {
   if (!report.all) {
     lines.push(
       `${loose.length < total ? `Showing the top ${loose.length}. ` : ""}Run with --all for every loose end and every ask by status. ` +
-        "Settled one elsewhere? `sheal asks dismiss <id>`.",
+        "Settled one elsewhere? `sheal asks dismiss <id>` (recorded promises: `sheal promise done <id>`).",
     );
     lines.push("");
     return lines.join("\n");

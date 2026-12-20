@@ -64,6 +64,21 @@ export interface Ask {
   looseEnd?: boolean;
   /** Place in the loose-end list, when it made the list. */
   rank?: number;
+  /** The promise hooks saw this ask's session (ADR 0007): the record, not the rules, says if it is open. */
+  recorded?: boolean;
+  /** Promises recorded from this ask: hers, and the agent's at the end of its turn. */
+  promises?: PromiseRef[];
+}
+
+/** A recorded promise, as `sheal asks` shows it. */
+export interface PromiseRef {
+  id: string;
+  kind: "ask" | "later" | "promise";
+  by: "me" | "agent";
+  status: "open" | "done" | "dropped" | "superseded";
+  text: string;
+  at: string;
+  evidence?: string;
 }
 
 export interface AgentScan {

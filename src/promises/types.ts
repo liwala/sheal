@@ -104,6 +104,6 @@ export interface PromiseItem {
 
 export interface PromiseState {
   items: PromiseItem[];
-  /** Sessions the hooks saw: there, the record replaces log mining. */
-  sessions: Set<string>;
+  /** Sessions the hooks saw, with the time of the first event: from then on, the record replaces log mining. */
+  sessions: Map<string, string>;
 }

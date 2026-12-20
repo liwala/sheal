@@ -360,8 +360,10 @@ const asksCommand = program
   .option("--all", "Show every loose end (not just the top 10) and every ask by status", false)
   .option("--no-world", "Skip the GitHub, git and file checks")
   .option("--board", "Also check board threads the asks name, through .board/board show", false)
+  .option("--no-promises", "Ignore the promises recorded by the hooks (sheal promise)")
   .action(async (opts) => {
     await runAsks({
+      promises: opts.promises,
       since: opts.since,
       until: opts.until,
       project: opts.project,
