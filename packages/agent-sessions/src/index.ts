@@ -56,6 +56,7 @@ export {
 export type {
   GeminiProject,
   GeminiSessionFile,
+  GeminiSessionReaderOptions,
   GeminiTranscriptEntry,
 } from "./gemini.js";
 

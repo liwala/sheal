@@ -23,8 +23,24 @@ import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import type { CheckpointInfo } from "./types.js";
 
-const GEMINI_TMP = join(homedir(), ".gemini", "tmp");
-const GEMINI_PROJECTS = join(homedir(), ".gemini", "projects.json");
+export interface GeminiSessionReaderOptions {
+  /**
+   * Explicit source root. Accepts a `.gemini` directory or a parent that
+   * contains `.gemini` (a fake home, a pulled staging dir). Defaults to
+   * `~/.gemini`.
+   */
+  root?: string;
+}
+
+function resolveGeminiDir(options: GeminiSessionReaderOptions = {}): string {
+  if (!options.root) return join(homedir(), ".gemini");
+  if (basename(options.root) === ".gemini" || existsSync(join(options.root, "tmp"))) return options.root;
+  return join(options.root, ".gemini");
+}
+
+function geminiTmp(options: GeminiSessionReaderOptions = {}): string {
+  return join(resolveGeminiDir(options), "tmp");
+}
 
 export interface GeminiProject {
   slug: string;
@@ -54,18 +70,19 @@ export interface GeminiTranscriptEntry {
   tokens?: { input: number; output: number };
 }
 
-export function hasGeminiSessions(): boolean {
-  return existsSync(GEMINI_TMP);
+export function hasGeminiSessions(options: GeminiSessionReaderOptions = {}): boolean {
+  return existsSync(geminiTmp(options));
 }
 
 /**
  * Load the projects.json path→name mapping.
  */
-function loadProjectsMap(): Map<string, string> {
+function loadProjectsMap(options: GeminiSessionReaderOptions = {}): Map<string, string> {
   const map = new Map<string, string>();
-  if (!existsSync(GEMINI_PROJECTS)) return map;
+  const projectsFile = join(resolveGeminiDir(options), "projects.json");
+  if (!existsSync(projectsFile)) return map;
   try {
-    const raw = JSON.parse(readFileSync(GEMINI_PROJECTS, "utf-8"));
+    const raw = JSON.parse(readFileSync(projectsFile, "utf-8"));
     if (raw.projects && typeof raw.projects === "object") {
       for (const [path, name] of Object.entries(raw.projects)) {
         if (typeof name === "string") map.set(path, name);
@@ -80,15 +97,16 @@ function loadProjectsMap(): Map<string, string> {
 /**
  * List all Gemini projects with sessions.
  */
-export function listGeminiProjects(): GeminiProject[] {
-  if (!hasGeminiSessions()) return [];
+export function listGeminiProjects(options: GeminiSessionReaderOptions = {}): GeminiProject[] {
+  if (!hasGeminiSessions(options)) return [];
 
-  const projectsMap = loadProjectsMap();
+  const projectsMap = loadProjectsMap(options);
+  const tmpDir = geminiTmp(options);
   const projects: GeminiProject[] = [];
 
   try {
-    for (const dirName of readdirSync(GEMINI_TMP)) {
-      const dirPath = join(GEMINI_TMP, dirName);
+    for (const dirName of readdirSync(tmpDir)) {
+      const dirPath = join(tmpDir, dirName);
       if (!statSync(dirPath).isDirectory()) continue;
 
       const chatsDir = join(dirPath, "chats");
@@ -176,15 +194,19 @@ export function resolveProjectPathSync(dirName: string, dirPath: string, project
 /**
  * List sessions for a specific project path.
  */
-export function listGeminiSessionsForProject(projectPath: string): CheckpointInfo[] {
-  if (!hasGeminiSessions()) return [];
+export function listGeminiSessionsForProject(
+  projectPath: string,
+  options: GeminiSessionReaderOptions = {},
+): CheckpointInfo[] {
+  if (!hasGeminiSessions(options)) return [];
 
-  const projectsMap = loadProjectsMap();
+  const projectsMap = loadProjectsMap(options);
+  const tmpDir = geminiTmp(options);
   const sessions: CheckpointInfo[] = [];
 
   try {
-    for (const dirName of readdirSync(GEMINI_TMP)) {
-      const dirPath = join(GEMINI_TMP, dirName);
+    for (const dirName of readdirSync(tmpDir)) {
+      const dirPath = join(tmpDir, dirName);
       if (!statSync(dirPath).isDirectory()) continue;
 
       const resolved = resolveProjectPathSync(dirName, dirPath, projectsMap);
@@ -228,13 +250,17 @@ export function listGeminiSessionsForProject(projectPath: string): CheckpointInf
 /**
  * Load a full Gemini session transcript.
  */
-export function loadGeminiSession(sessionId: string): { meta: GeminiSessionFile; entries: GeminiTranscriptEntry[] } | null {
-  if (!hasGeminiSessions()) return null;
+export function loadGeminiSession(
+  sessionId: string,
+  options: GeminiSessionReaderOptions = {},
+): { meta: GeminiSessionFile; entries: GeminiTranscriptEntry[] } | null {
+  if (!hasGeminiSessions(options)) return null;
+  const tmpDir = geminiTmp(options);
 
   // Search all project dirs for this session
   try {
-    for (const dirName of readdirSync(GEMINI_TMP)) {
-      const chatsDir = join(GEMINI_TMP, dirName, "chats");
+    for (const dirName of readdirSync(tmpDir)) {
+      const chatsDir = join(tmpDir, dirName, "chats");
       if (!existsSync(chatsDir)) continue;
 
       for (const file of readdirSync(chatsDir).filter((f) => f.endsWith(".json"))) {
@@ -243,8 +269,8 @@ export function loadGeminiSession(sessionId: string): { meta: GeminiSessionFile;
           const raw = JSON.parse(readFileSync(filePath, "utf-8"));
           if (raw.sessionId !== sessionId) continue;
 
-          const projectsMap = loadProjectsMap();
-          const dirPath = join(GEMINI_TMP, dirName);
+          const projectsMap = loadProjectsMap(options);
+          const dirPath = join(tmpDir, dirName);
           const projectPath = resolveProjectPathSync(dirName, dirPath, projectsMap) || "";
 
           const entries = parseGeminiMessages(raw.messages || []);
