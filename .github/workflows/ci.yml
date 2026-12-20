@@ -18,4 +18,13 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx vitest run
+      - name: Evals (deterministic, no model calls)
+        run: node dist/index.js eval --suite deterministic --baseline evals/baseline.json --out eval-report
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-deterministic
+          path: eval-report
+          if-no-files-found: ignore
       - run: npm run smoke:install:docker

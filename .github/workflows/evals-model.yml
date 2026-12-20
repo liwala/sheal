@@ -1,0 +1,80 @@
+name: Model evals
+
+# Runs the model-backed eval suites on the synthetic dataset. Manual only,
+# because every run spends model calls. Needs an ANTHROPIC_API_KEY
+# repository secret; without one the job says so and stops cleanly.
+
+on:
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "Suites: model, or a comma list (learnings,hard-rules,asks-judge,digest-enrich,ask-answers)"
+        default: model
+        required: true
+      agent:
+        description: "Model backend"
+        type: choice
+        options: [claude]
+        default: claude
+      runs:
+        description: "Runs per suite (agreement across runs)"
+        default: "3"
+        required: true
+      max_calls:
+        description: "Most model calls this run may make"
+        default: "150"
+        required: true
+      match:
+        description: "How to match output to planted truth"
+        type: choice
+        options: [judge, keyword]
+        default: judge
+
+permissions:
+  contents: read
+
+jobs:
+  model-evals:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - name: Skip without an API key
+        if: env.HAS_KEY != 'true'
+        run: echo "No ANTHROPIC_API_KEY secret is set, so the model evals were skipped." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+        if: env.HAS_KEY == 'true'
+      - uses: actions/setup-node@v4
+        if: env.HAS_KEY == 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - if: env.HAS_KEY == 'true'
+        run: npm ci
+      - if: env.HAS_KEY == 'true'
+        run: npm run build
+      - name: Install Claude Code
+        if: env.HAS_KEY == 'true'
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Run model evals
+        if: env.HAS_KEY == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SUITES: ${{ inputs.suites }}
+          AGENT: ${{ inputs.agent }}
+          RUNS: ${{ inputs.runs }}
+          MAX_CALLS: ${{ inputs.max_calls }}
+          MATCH: ${{ inputs.match }}
+        run: |
+          node dist/index.js eval --suite "$SUITES" --agent "$AGENT" --runs "$RUNS" \
+            --max-calls "$MAX_CALLS" --match "$MATCH" --out eval-report > eval-summary.md
+          cat eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload eval report
+        if: always() && env.HAS_KEY == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-model
+          path: |
+            eval-report
+            eval-summary.md
+          if-no-files-found: ignore

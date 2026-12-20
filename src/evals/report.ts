@@ -181,7 +181,9 @@ export function checkBaseline(r: EvalReport, b: Baseline): string[] {
   for (const [key, base] of Object.entries(b.metrics)) {
     const m = current.get(key);
     if (!m || m.value === null) continue;
-    const worse = m.higherIsBetter === false ? m.value > base + 1e-6 : m.value < base - 1e-6;
+    // Baselines store 4 decimals; compare at the same precision.
+    const v = Number(m.value.toFixed(4));
+    const worse = m.higherIsBetter === false ? v > base + 1e-9 : v < base - 1e-9;
     if (worse) out.push(`${key}: ${fmtValue(m)} (baseline ${fmtValue({ value: base, unit: m.unit })})`);
   }
   return out;
