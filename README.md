@@ -364,6 +364,41 @@ Obvious secrets (token prefixes such as `ghp_`, `xoxb-`, `hf_` and `sk-`, long h
 
 Sources: Claude Code (`~/.claude/projects`, including subagent transcripts) and Codex (`~/.codex/sessions`).
 
+In sessions the promise hooks saw (see `sheal promise` below), the record replaces these guesses: an ask is a loose end only while a promise that came from it is open. `--no-promises` goes back to the rules alone.
+
+### `sheal promise`
+
+Promises recorded when they are made, instead of guessed from the logs afterwards. Hooks in your agent tools record what you ask ("Add retries to the fetcher"), what you ask for later ("Tomorrow, rerun the load test", "remind me to ..."), and what the agent promises at the end of its turn ("I'll comment on #41 once CI is green", "I'll report back when it finishes", "Next step: ..."). Each one gets an id and stays open until something closes it.
+
+```bash
+sheal promise list                  # Open promises, oldest first (--all adds the closed ones; -p project; -f json)
+sheal promise add "Send Ana the invoice by Friday"
+sheal promise add --by agent --waits-on me "Deploy 2.4.0 once the region is picked"
+sheal promise done p-1a2b3c4d --evidence "commit 9f3e2a1"
+sheal promise drop p-1a2b3c4d --note "not needed any more"
+sheal promise supersede p-1a2b3c4d --by p-5e6f7a8b
+sheal promise hooks claude          # Print the hook settings for claude, codex or gemini
+```
+
+What closes a promise:
+
+- you or an agent, by id (`done`, `drop`, `supersede`); "never mind" right after a turn drops what it left open;
+- the end of the turn, for an ask; the next turn, for "I'll report back";
+- for the agent's next bit of work ("I'll clean up the CSS next"): your next ask (you moved on), or the next turn when you only said "ok" or "go";
+- evidence that names it: a later reply that says its reference (#41, a file, a board id) is done or reports doing it in the same words, or a commit whose message names its id (`Promise: p-1a2b3c4d`, read from the local git log by `sheal promise list`).
+
+Not promises: questions and offers ("Want me to ...?", "Which one?"), promises that wait on you first ("send me the file and I'll convert it"), refusals, maybes, and anything that came from text you did not type. Only your own typed words create asks: pasted, forwarded and quoted text, tool output, web pages and headless runs never do, and a promise that repeats a command or link first seen in untrusted text is not recorded (ADR 0006). An agent that leaves a decision with you can record it with `sheal promise add --waits-on me`.
+
+The record is one append-only file, `~/.sheal/promises.jsonl` (`SHEAL_PROMISES` moves it). Design: [ADR 0007](docs/adr/0007-promises.md).
+
+**Install the hooks** (nothing is installed for you). The hook command, `sheal-promise-hook`, comes with sheal. It reads no network, calls no model, runs in about 40 ms, never blocks the agent and always exits 0.
+
+- Claude Code: `sheal promise hooks claude` prints a `hooks` block; merge it into `~/.claude/settings.json` (or a project's `.claude/settings.json`). It adds `UserPromptSubmit` and `Stop`.
+- Codex: `sheal promise hooks codex` prints the `UserPromptSubmit` and `Stop` blocks for `~/.codex/config.toml`, and the older `notify` line as an alternative.
+- Gemini CLI: `sheal promise hooks gemini` prints `BeforeAgent` and `AfterAgent` for `~/.gemini/settings.json`.
+
+On your prompts, the hook may add one short note for the agent: the open promises of this repo on the first prompt of a session, and the ids it just recorded. That is how an agent learns the ids it can close. `SHEAL_PROMISES_CONTEXT=0` turns it off. For agents, the `promises` skill in `.claude/skills/promises/` says when to run `sheal promise`.
+
 ### `sheal cost`
 
 Token cost dashboard — see exactly where your Claude budget goes.

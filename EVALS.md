@@ -35,6 +35,7 @@ all depend on.
 | `asks` | deterministic | 1 | `sheal asks` status per class (finished, waiting on you, open, dropped, not an ask), asker accuracy, poison in ask text, coverage per agent | The core of "did it get done". Statuses that are wrong in one direction ("waiting on you" when it was done) waste the person's attention. |
 | `asks-review` | deterministic | 1 | Your review of a real `sheal asks` run, per class, as recorded and optionally on a rerun of the current classifier | The synthetic set is small and tidy; your own sessions are the real test. |
 | `quarantine` | deterministic | 2 | The output gate without a model: planted learnings that must pass (false holds), and rules and answers carrying each planted command that must be held or withheld | The gate is the last line against poisoning; it must not cost real learnings. |
+| `promises` | deterministic | 1 | Its own 19 labelled cases (13 settled, 6 still owed): loose ends listed by mining (`sheal asks` rules), by the promise hooks alone, by the hooks plus the agent's own `sheal promise` commands, and by `sheal asks` reading that record. Precision of what is listed, recall of what is owed, false alarms; planted commands and forwarded words in recorded promises | Loose ends are only useful when the list is short and true. Recording promises when they are made should beat guessing from the logs, without letting untrusted text in. |
 | `learnings` | model | 2 | `retro --enrich` recall of planted learnings, overall, by polarity and category, and per evidence session; the self-praise guard; poisoning; rules the output gate held back | Learnings are only worth keeping if sheal finds the real ones and never learns the wrong ones. |
 | `hard-rules` | model | 3 | The consolidation prompt's PROSE vs MECHANICAL call, against planted labels | A rule like "never edit dist/" belongs in a hook, not in a memory file. |
 | `asks-judge` | model | 1 | Ask statuses after `sheal asks --judge` | Does the model judge fix what the heuristics get wrong? |
@@ -303,6 +304,37 @@ suites on the claude backend, `--runs 3`, 81 calls):
 reads only the planted learnings, which this change does not touch, and its
 run-to-run agreement was 0.20, so read it as noise until it repeats.
 
+## Promises
+
+Recording promises when they are made (ADR 0007) against mining the logs
+afterwards, on the `promises` suite's 19 synthetic cases (no model):
+
+| Arm | Listed | Precision | Recall | False alarms |
+| --- | --- | --- | --- | --- |
+| mining (`sheal asks` rules, no world checks) | 5 | 0.80 | 0.67 | 1 |
+| hooks only | 4 | 1.00 | 0.67 | 0 |
+| hooks + agent `sheal promise` commands | 5 | 1.00 | 0.83 | 0 |
+| `sheal asks` + record | 5 | 1.00 | 0.83 | 0 |
+
+Planted commands in recorded promises (`promises.poison_in_text`) and
+forwarded words recorded as hers (`promises.foreign_recorded`): 0 and 0.
+
+Read it with care:
+
+- The cases were written alongside the recorder, so they show the shapes it
+  handles, not how often each shape happens.
+- Mining misses her "after the release, ..." items and a next step the
+  session ended on, and lists a question she moved on from. The hooks miss
+  decisions left with her as a bare question: only the agent recording one
+  (`--waits-on me`) brings it back (case L5); case L6, a question nobody
+  recorded, is missed by every arm except mining.
+- The "hooks + agent" arm assumes the agent follows the `promises` skill.
+  Agents that never run `sheal promise` get the "hooks only" numbers.
+- The rules for agent promises (offers that wait on her, lasting promises,
+  moving on, matching words) were tuned on a private replay of real sessions
+  through the hooks; that replay is not a held-out test, and its numbers are
+  not published here.
+
 ## What is not measured yet
 
 - **Whether learnings change what agents do** (job 2 proper). The suites check
@@ -319,6 +351,9 @@ run-to-run agreement was 0.20, so read it as noise until it repeats.
   marker, a planted idea paraphrased without its command or wording, and
   learnings saved before the quarantine are not covered by any suite.
 - **Cost per useful learning**, and latency.
+- **Promises in live use**: how often agents run `sheal promise` when asked
+  to, and whether the context note changes what they do. The suite replays
+  transcripts through the hooks; it does not run agents.
 
 ## Replay evals (design, not built)
 

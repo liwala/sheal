@@ -29,10 +29,18 @@ something explicit closes it. "Open and old" then means something.
 Plus `sheal promise add "<text>"`, for her or for an agent (through the
 `promises` skill) to record one by hand. Questions and offers ("Want me to
 ...?", "Which one do you want?") are never promises: most go moot when she
-moves on, and that was the main source of false alarms. An agent that parks
-a decision on her records it with `sheal promise add --waits-on me`.
+moves on, and that was the main source of false alarms. Nor is a promise
+that waits on her first ("send me the file and I'll convert it", "if this
+looks right, I'll ..."): if she never does her part, nothing is owed. Nor
+are refusals ("which I will not do"), someone else's words ("the page says
+I'll ..."), quoted text, table rows and maybes. An agent that parks a
+decision on her records it with `sheal promise add --waits-on me`.
 Sequencing inside a turn ("after this, check Y") is part of the `ask`, not a
-`later`.
+`later`, and so is her thinking aloud ("maybe we publish tomorrow?").
+
+An agent promise is either **lasting** (for later, to someone else, about a
+reference, at a time: "I'll ping Sam once CI passes", "I'll comment on #41")
+or about **its next bit of work** ("I'll clean up the CSS next").
 
 Only her own typed words create `ask` and `later`. The hook drops prompts
 whose `source` is not the person (Claude Code marks `sdk`, `system`,
@@ -90,12 +98,19 @@ to close it. This is how an agent learns the ids it can close.
   commits made during the turn when HEAD moved), or superseded by the
   promise the agent made at that turn's end. An ask followed by another
   prompt before the turn ended is superseded by it (she moved on).
-- By evidence anchored on the promise, never on topic similarity: a later
-  final message that names its id, or names the same reference (#123,
-  owner/repo#123, a board id, a file) in a sentence that says it is done; a
-  commit whose message names its id (`Promise: p-1a2b3c4d`, from the local
-  git log when listing). A "report back" promise closes at the next end of a
-  turn in the same session, unless that turn renews it.
+- By the session going on, for the agent's next bit of work (not lasting
+  promises): when she sends a new ask instead, it is superseded (she moved
+  on); when the next turn ends with no new ask in between ("ok", "go", a
+  wake-up), it is done (the agent went on with it). A promise the session
+  ended on stays open.
+- By evidence anchored on the promise: a later final message that names its
+  id, or names the same reference (#123, owner/repo#123, a board id, a file)
+  in a sentence that says it is done, or reports doing it in the same words
+  (at least two of its words and half of them, in the same repo: "Wired the
+  button to the CSV writer" after "Next step: wire the button to the
+  writer"); a commit whose message names its id (`Promise: p-1a2b3c4d`, from
+  the local git log when listing). A "report back" promise closes at the next
+  end of a turn in the same session, unless that turn renews it.
 
 ### How `sheal asks` uses them
 
@@ -104,6 +119,16 @@ promise that came from it is still open, and nothing else is. Open promises
 with no mined ask (added by hand, from agents sheal cannot read, older than
 the window) are listed too: an old open promise is the point. Sessions the
 hooks did not see keep the mining rules. `--no-promises` turns it off.
+
+### Changed after measuring
+
+The first version recorded every "I'll ..." in a final message and closed
+agent promises only by id, reference or report-back. Replayed over real
+sessions (a private check; its numbers are not published) it left most agent
+promises open, though nearly all had been kept or gone moot. The rules above
+(offers that wait on her, lasting versus next work, moving on, matching
+words) came from that replay, so it is not a held-out test. The synthetic
+numbers are in EVALS.md.
 
 ## Alternatives
 
@@ -122,7 +147,9 @@ hooks did not see keep the mining rules. `--no-promises` turns it off.
   and her running `sheal promise done`. The eval measures both, separately.
 - Questions she never answers are no longer loose ends unless an agent
   records them. Decisions an agent parks on her without recording are
-  missed.
+  missed; in the private check these were most of the real loose ends.
+- An agent's next bit of work is settled when she moves on to another ask.
+  If the agent then forgets it, the record does not notice.
 - Sessions from before the hooks were installed, and agents without hooks,
   still go through mining.
 - Not covered: promises made by subagents; promises made mid-turn and kept
