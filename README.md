@@ -333,7 +333,7 @@ Who asked:
 
 - `me` (or your `--me` label): text you typed, slash commands you ran, and pasted text in your own voice, such as dictation.
 - `forwarded`: a message that is only text from elsewhere (a chat export, an email, command output), or comments other people left on your pages. A request inside it is not yours.
-- `agent`: a subagent brief, or a coordinator message from one agent to another, linked to the parent session.
+- `agent`: a subagent brief or a coordinator message from one agent to another (linked to the parent session), or the prompt of a headless `claude -p` run.
 - `automation`: task notifications and other background events. Hidden unless you pass `--automation`.
 
 Tool results, skill and system text, compaction summaries and local command output are not asks.

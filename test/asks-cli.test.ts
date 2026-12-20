@@ -208,6 +208,22 @@ describe("sheal asks", () => {
     expect(report.asks.map((a: { text: string }) => a.text)).toEqual(["Fix the broken link in the footer"]);
   });
 
+  it("names the project after the session's cwd, even when the slug lost an underscore", () => {
+    const { home } = setupHome();
+    const dir = join(home, ".claude", "projects", "-work-my-notes");
+    mkdirSync(dir, { recursive: true });
+    const id = "77777777-6666-5555-4444-333333333333";
+    const bookkeeping = Array.from({ length: 6 }, (_, i) => ({ type: "mode", mode: "normal", n: i }));
+    writeJsonl(join(dir, `${id}.jsonl`), [
+      ...bookkeeping,
+      user(id, "/work/my_notes", at(1), "Tidy up the notes index"),
+      assistant(id, "/work/my_notes", at(1, 1), "Tidied."),
+    ]);
+    const report = asksJson(home, ["--project", "my_notes"]);
+    expect(report.asks).toHaveLength(1);
+    expect(report.asks[0]).toMatchObject({ project: "my_notes", cwd: "/work/my_notes" });
+  });
+
   it("masks secrets in the output", () => {
     const { home } = setupHome();
     const res = runSheal(home, ["asks", "--since", "7d", "-f", "json"]);

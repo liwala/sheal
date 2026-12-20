@@ -100,10 +100,15 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function matchesProject(filter: string | undefined, name: string, path: string): boolean {
+/** Compare without case or punctuation: Claude Code slugs turn "_" and "." into "-". */
+function normalize(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function matchesProject(filter: string | undefined, ...candidates: string[]): boolean {
   if (!filter) return true;
-  const f = filter.toLowerCase();
-  return name.toLowerCase().includes(f) || path.toLowerCase().includes(f);
+  const f = normalize(filter);
+  return candidates.some((c) => normalize(c).includes(f));
 }
 
 function inWindow(ts: string, since: Date, until: Date): boolean {
@@ -234,7 +239,7 @@ async function collectClaude(opts: CollectOptions): Promise<{ asks: Ask[]; sessi
   let sessions = 0;
 
   for (const project of listAllNativeProjects()) {
-    if (!matchesProject(opts.project, project.name, project.projectPath)) continue;
+    if (!matchesProject(opts.project, project.name, project.projectPath, project.slug)) continue;
     const dir = join(root, project.slug);
     let files: string[];
     try {
@@ -257,6 +262,8 @@ async function collectClaude(opts: CollectOptions): Promise<{ asks: Ask[]; sessi
       const sessionId = basename(file, ".jsonl");
       const transcript = await readClaudeTranscript(path, "main");
       const cwd = transcript.cwd ?? project.projectPath;
+      // The session's own cwd names the project better than a guess from the slug.
+      const projectName = transcript.cwd ? basename(transcript.cwd) : project.name;
       const built = buildAsks(transcript.events, {
         sessionActive: now - mtime < activeWithin,
         includeAutomation: opts.includeAutomation,
@@ -264,7 +271,7 @@ async function collectClaude(opts: CollectOptions): Promise<{ asks: Ask[]; sessi
       const inRange = built.filter((a) => inWindow(a.ts, opts.since, opts.until));
       if (inRange.length > 0) sessions++;
       for (const b of inRange) {
-        asks.push(toAsk(b, { agent: "claude-code", project: project.name, cwd, sessionId }));
+        asks.push(toAsk(b, { agent: "claude-code", project: projectName, cwd, sessionId }));
       }
 
       const subDir = join(dir, sessionId, "subagents");
@@ -291,7 +298,7 @@ async function collectClaude(opts: CollectOptions): Promise<{ asks: Ask[]; sessi
           asks.push(
             toAsk(b, {
               agent: "claude-code",
-              project: project.name,
+              project: projectName,
               cwd: subTranscript.cwd ?? cwd,
               sessionId: `${sessionId}/${agentId}`,
               parentSessionId: sessionId,

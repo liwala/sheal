@@ -183,6 +183,12 @@ describe("classifyClaudeUserEntry: who asked", () => {
     ).toBe("interrupt");
   });
 
+  it("treats prompts of headless claude -p runs as agent asks", () => {
+    const c = classifyClaudeUserEntry(userEntry("Summarise the attached report in three bullets", { entrypoint: "sdk-cli", promptSource: "sdk" }));
+    expect(c.kind).toBe("agent");
+    expect(classifyClaudeUserEntry(userEntry("Summarise the report", { entrypoint: "cli" })).kind).toBe("me");
+  });
+
   it("treats a coordinator message inside a subagent as an agent ask", () => {
     const c = classifyClaudeUserEntry(
       userEntry("The coordinator sent a message while you were working: also run the linter", { isMeta: true }),
@@ -277,6 +283,57 @@ describe("buildAsks: status", () => {
       { sessionActive: false },
     );
     expect(asks[0].status).toBe("open");
+  });
+
+  it("folds short reports like done or it worked into the ask they answer", () => {
+    const asks = buildAsks(
+      [ask("Open the editor for me"), reply("Run the allow command first, then say go."), ask("done"), reply("Editor is open.")],
+      { sessionActive: false },
+    );
+    expect(asks).toHaveLength(1);
+    expect(asks[0].status).toBe("done");
+  });
+
+  it("folds a numbered reply to a list of questions", () => {
+    const asks = buildAsks(
+      [ask("Review my paragraph"), reply("Three notes. Which of them should I apply?"), ask("One, yes. Two, no, keep my wording. Three, yes, apply it"), reply("Applied one and three.")],
+      { sessionActive: false },
+    );
+    expect(asks).toHaveLength(1);
+    expect(asks[0].status).toBe("done");
+  });
+
+  it("folds answers to a multiple-choice question and short status replies", () => {
+    for (const answer of ["(b)", "I think A", "A please, and start a new sentence after it", "allowed", "it's done", "I posted"]) {
+      const asks = buildAsks(
+        [ask("Tidy the title"), reply("Two options: (a) short, (b) long. Which one?"), ask(answer), reply("Applied.")],
+        { sessionActive: false },
+      );
+      expect(asks, answer).toHaveLength(1);
+      expect(asks[0].status, answer).toBe("done");
+    }
+  });
+
+  it("treats work still in progress at the end of a reply as open", () => {
+    const asks = buildAsks(
+      [ask("Fix the listening bug"), reply("The fix is still running its final tests. Nothing for you to do yet."), ask("Different thing: rename the repo")],
+      { sessionActive: false },
+    );
+    expect(asks[0].status).toBe("open");
+
+    const later = buildAsks(
+      [ask("Make a word cloud too"), reply("Good idea. I'll show you screenshots when they're ready."), ask("Another idea: a short video")],
+      { sessionActive: false },
+    );
+    expect(later[0].status).toBe("open");
+  });
+
+  it("treats hand-offs that need her to act as waiting", () => {
+    const send = buildAsks([ask("Publish the essay"), reply("It is live on the site. Send me the links when the other two are up.")], { sessionActive: false });
+    expect(send[0].status).toBe("waiting");
+
+    const step = buildAsks([ask("Schedule the runner"), reply("It's on the board as one thread, with your step first.")], { sessionActive: false });
+    expect(step[0].status).toBe("waiting");
   });
 
   it("counts a subagent that ends on a question as reported back, not waiting on the person", () => {

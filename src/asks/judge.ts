@@ -92,10 +92,12 @@ export async function judgeAsks(asks: Ask[], opts: JudgeOptions = {}): Promise<J
   let judged = 0;
   let failedBatches = 0;
   let next = 0;
+  let finished = 0;
   const worker = async () => {
     while (next < batches.length) {
       const batch = batches[next++];
       const output = await invoke(buildJudgePrompt(batch));
+      finished++;
       if (!output) {
         failedBatches++;
         continue;
@@ -110,7 +112,7 @@ export async function judgeAsks(asks: Ask[], opts: JudgeOptions = {}): Promise<J
         ask.judgedBy = "haiku";
         judged++;
       }
-      opts.log?.(`  judged ${Math.min(next, batches.length)}/${batches.length} batches`);
+      opts.log?.(`  judged ${finished}/${batches.length} batches`);
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));

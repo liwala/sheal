@@ -165,6 +165,12 @@ export function classifyClaudeUserEntry(entry: Record<string, unknown>): Classif
     return SKIP;
   }
 
+  // Headless `claude -p` runs are started by a script or another agent, not typed.
+  if (entry.entrypoint === "sdk-cli" || entry.promptSource === "sdk") {
+    const { own, forwarded } = separateForwarded(text);
+    return own || forwarded ? { kind: "agent", text: own || forwarded } : SKIP;
+  }
+
   const { own, forwarded, pasted, others } = separateForwarded(text);
   if (own) return forwarded ? { kind: "me", text: own, forwarded } : { kind: "me", text: own };
   if (!others && pasted && looksLikeOwnWords(pasted)) return { kind: "me", text: pasted };
