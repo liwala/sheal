@@ -61,28 +61,12 @@ export function parseSince(since: string): Date {
 /**
  * Load all sessions within a time window, across all agents and projects.
  */
-/**
- * Where each agent's sessions live. Each defaults to the agent's directory in
- * the home directory (~/.claude, ~/.codex, ~/.amp). Evals and tests pass a
- * fake home's directories here.
- */
-export interface SessionRoots {
-  claude?: string;
-  codex?: string;
-  amp?: string;
-}
-
 export function loadSessionsInWindow(opts: {
   since: Date;
   until?: Date;
   projectFilter?: string;
-  roots?: SessionRoots;
 }): LoadResult {
   const { since, projectFilter } = opts;
-  const claudeOpts = { root: opts.roots?.claude };
-  const codexOpts = { root: opts.roots?.codex };
-  const ampOpts = { root: opts.roots?.amp };
-  const claudeRoot = opts.roots?.claude ?? join(homedir(), ".claude");
   const until = opts.until || new Date();
   const sinceISO = since.toISOString();
   const untilISO = until.toISOString();
@@ -108,25 +92,25 @@ export function loadSessionsInWindow(opts: {
   };
 
   // --- Claude Code sessions ---
-  const claudeProjects = listAllNativeProjects(claudeOpts);
+  const claudeProjects = listAllNativeProjects();
   const filteredClaude = projectFilter
     ? claudeProjects.filter((p) => p.name.toLowerCase().includes(projectFilter.toLowerCase()))
     : claudeProjects;
 
   for (const project of filteredClaude) {
-    const sessions = listNativeSessionsBySlug(project.slug, claudeOpts);
+    const sessions = listNativeSessionsBySlug(project.slug);
 
     for (const info of sessions) {
       if (info.createdAt < sinceISO || info.createdAt > untilISO) continue;
 
-      const cp = loadNativeSessionBySlug(project.slug, info.sessionId, claudeOpts);
+      const cp = loadNativeSessionBySlug(project.slug, info.sessionId);
       if (!cp || cp.sessions.length === 0) continue;
 
       sessionCount++;
       sessionsByAgent.claude++;
 
       // Extract per-model tokens from raw JSONL
-      const jsonlPath = join(claudeRoot, "projects", project.slug, `${info.sessionId}.jsonl`);
+      const jsonlPath = join(homedir(), ".claude", "projects", project.slug, `${info.sessionId}.jsonl`);
       extractModelTokens(jsonlPath, tokens, project.name);
 
       for (const session of cp.sessions) {
@@ -161,18 +145,18 @@ export function loadSessionsInWindow(opts: {
 
   // --- Codex sessions ---
   try {
-    const codexProjects = listCodexProjects(codexOpts);
+    const codexProjects = listCodexProjects();
     const filteredCodex = projectFilter
       ? codexProjects.filter((p) => p.name.toLowerCase().includes(projectFilter.toLowerCase()))
       : codexProjects;
 
     for (const project of filteredCodex) {
-      const sessions = listCodexSessionsForProject(project.projectPath, codexOpts);
+      const sessions = listCodexSessionsForProject(project.projectPath);
 
       for (const info of sessions) {
         if (info.createdAt < sinceISO || info.createdAt > untilISO) continue;
 
-        const result = loadCodexSession(info.sessionId, codexOpts);
+        const result = loadCodexSession(info.sessionId);
         if (!result || result.entries.length === 0) continue;
 
         sessionCount++;
@@ -212,7 +196,7 @@ export function loadSessionsInWindow(opts: {
   // Amp only has file-change diffs, no user prompts — skip for digest.
   // But count them for token summary awareness.
   try {
-    const ampProjects = listAmpProjects(ampOpts);
+    const ampProjects = listAmpProjects();
     const filteredAmp = projectFilter
       ? ampProjects.filter((p: NativeProject) => p.name.toLowerCase().includes(projectFilter.toLowerCase()))
       : ampProjects;
