@@ -13,7 +13,7 @@ import {
   loadNativeSession,
   loadNativeSessionBySlug,
 } from "@liwala/agent-sessions";
-import type { Checkpoint, SessionEntry } from "@liwala/agent-sessions";
+import type { Checkpoint, ClaudeSessionReaderOptions, SessionEntry } from "@liwala/agent-sessions";
 import { detectAgentCli, invokeAgent } from "../retro/agent.js";
 
 export interface AskOptions {
@@ -141,7 +141,7 @@ const STOP_WORDS = new Set([
  * Extract search keywords locally from the question text.
  * Pulls out non-stopword tokens, keeping technical-looking terms.
  */
-function extractKeywordsLocally(question: string): string[] {
+export function extractKeywordsLocally(question: string): string[] {
   return question
     .toLowerCase()
     .replace(/[^a-z0-9_\-./]+/g, " ")
@@ -153,13 +153,8 @@ function extractKeywordsLocally(question: string): string[] {
  * Phase 1: Generate search terms from a natural language question.
  * Tries the agent first; falls back to local keyword extraction.
  */
-async function generateSearchTerms(
-  cli: Awaited<ReturnType<typeof detectAgentCli>>,
-  question: string,
-): Promise<string[]> {
-  if (!cli) return extractKeywordsLocally(question);
-
-  const prompt = [
+export function buildSearchTermsPrompt(question: string): string {
+  return [
     "You are a search term extractor. Given the user's question about their AI coding sessions,",
     "output ONLY a comma-separated list of specific search terms that would match relevant",
     "session transcripts. Focus on:",
@@ -174,14 +169,26 @@ async function generateSearchTerms(
     "",
     "Search terms:",
   ].join("\n");
+}
 
-  const result = await invokeAgent(cli, prompt, 30_000);
+/** Parse the term extractor's comma- or newline-separated output. */
+export function parseSearchTerms(output: string): string[] {
+  return output
+    .split(/[,\n]/)
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t.length > 1 && !t.includes("search terms"));
+}
+
+async function generateSearchTerms(
+  cli: Awaited<ReturnType<typeof detectAgentCli>>,
+  question: string,
+): Promise<string[]> {
+  if (!cli) return extractKeywordsLocally(question);
+
+  const result = await invokeAgent(cli, buildSearchTermsPrompt(question), 30_000);
 
   if (result.success && result.output) {
-    const terms = result.output
-      .split(/[,\n]/)
-      .map((t) => t.trim().toLowerCase())
-      .filter((t) => t.length > 1 && !t.includes("search terms"));
+    const terms = parseSearchTerms(result.output);
     if (terms.length > 0) return terms;
   }
 
@@ -192,7 +199,7 @@ async function generateSearchTerms(
   return extractKeywordsLocally(question);
 }
 
-interface SessionMatch {
+export interface SessionMatch {
   checkpointId: string;
   sessionId: string;
   createdAt: string;
@@ -203,18 +210,34 @@ interface SessionMatch {
 }
 
 /**
+ * Where `ask` reads sessions from. Defaults: the Claude Code home directory
+ * and the project root's git repo for Entire.io checkpoints.
+ */
+export interface AskSources {
+  claude?: ClaudeSessionReaderOptions;
+  /** Git repo holding the entire/checkpoints/v1 branch (default: projectRoot) */
+  entireRepo?: string;
+}
+
+/**
  * Load all available checkpoints/sessions (Entire.io + native).
  */
-async function loadAllAvailable(projectRoot: string, limit: number): Promise<Checkpoint[]> {
+export async function loadAllAvailable(
+  projectRoot: string,
+  limit: number,
+  sources: AskSources = {},
+): Promise<Checkpoint[]> {
   const checkpoints: Checkpoint[] = [];
+  const entireRepo = sources.entireRepo ?? projectRoot;
+  const claudeOpts = sources.claude ?? {};
 
   // Entire.io
-  const hasBranch = await hasEntireBranch(projectRoot);
+  const hasBranch = await hasEntireBranch(entireRepo);
   if (hasBranch) {
-    const infos = await listCheckpoints(projectRoot);
+    const infos = await listCheckpoints(entireRepo);
     for (const info of infos.slice(0, limit)) {
       try {
-        const cp = await loadCheckpoint(projectRoot, info.checkpointId);
+        const cp = await loadCheckpoint(entireRepo, info.checkpointId);
         if (cp && cp.sessions.length > 0) checkpoints.push(cp);
       } catch {
         // skip unreadable checkpoints
@@ -223,11 +246,11 @@ async function loadAllAvailable(projectRoot: string, limit: number): Promise<Che
   }
 
   // Native Claude Code transcripts
-  if (hasNativeTranscripts(projectRoot)) {
-    const sessions = listNativeSessions(projectRoot);
+  if (hasNativeTranscripts(projectRoot, claudeOpts)) {
+    const sessions = listNativeSessions(projectRoot, claudeOpts);
     for (const info of sessions.slice(0, limit)) {
       try {
-        const cp = loadNativeSession(projectRoot, info.sessionId);
+        const cp = loadNativeSession(projectRoot, info.sessionId, claudeOpts);
         if (cp && cp.sessions.length > 0) checkpoints.push(cp);
       } catch {
         // skip unreadable sessions
@@ -280,7 +303,7 @@ function loadAllGlobal(limit: number): Checkpoint[] {
  * Phase 2: Search sessions for keyword matches and return ranked results with excerpts.
  * Uses word-boundary matching to avoid false positives (e.g. "bd" matching "embedded").
  */
-function searchSessions(checkpoints: Checkpoint[], keywords: string[]): SessionMatch[] {
+export function searchSessions(checkpoints: Checkpoint[], keywords: string[]): SessionMatch[] {
   const matches: SessionMatch[] = [];
 
   const patterns = keywords.map(createKeywordPattern);
@@ -445,7 +468,7 @@ function formatExcerptsAsAnswer(question: string, matches: SessionMatch[]): stri
 /**
  * Phase 3: Build the analysis prompt with the question and relevant session excerpts.
  */
-function buildAnalysisPrompt(question: string, matches: SessionMatch[], global?: boolean): string {
+export function buildAnalysisPrompt(question: string, matches: SessionMatch[], global?: boolean): string {
   const parts: string[] = [];
 
   parts.push("You are analyzing AI coding session transcripts to answer a user's question.");
