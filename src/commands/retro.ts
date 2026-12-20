@@ -23,6 +23,8 @@ import { runRetrospective } from "../retro/index.js";
 import { runAmpRetrospective } from "../retro/amp-retro.js";
 import { generateRetroPrompt, generateConsolidationPrompt } from "../retro/prompt.js";
 import { detectAgentCli, invokeAgent } from "../retro/agent.js";
+import { evidenceFromCheckpoint } from "../quarantine/evidence.js";
+import { gateRules, quarantineAssessment, type HeldCandidate } from "../quarantine/gate.js";
 import {
   getGlobalDir,
   nextId,
@@ -325,8 +327,9 @@ async function runBatchRetro(options: RetroOptions): Promise<void> {
     console.log();
 
     if (options.enrich) {
-      const { enrichments, rules } = await enrichSession(retro, checkpoint, repoPath, existingLearnings, options.agent);
+      const { enrichments, rules, held } = await enrichSession(retro, checkpoint, repoPath, existingLearnings, options.agent);
       printRetro(retro, enrichments.length > 0 ? enrichments : undefined);
+      printHeld(held, repoPath, retro.checkpointId);
       collectedRules.push(...rules);
       lastEnrichedSessionId = retro.sessionId;
     } else {
@@ -822,25 +825,62 @@ async function enrichSession(
   projectRoot: string,
   existingLearnings: LearningFile[],
   agentOverride?: string,
-): Promise<{ enrichments: CachedEnrichment[]; rules: string[] }> {
+): Promise<{ enrichments: CachedEnrichment[]; rules: string[]; held: HeldCandidate[] }> {
   const session = checkpoint.sessions[0];
   const defaultAgent = session?.metadata.agent ?? "claude";
   const agentNames = agentOverride ? agentOverride.split(",").map((a) => a.trim()) : [defaultAgent];
 
+  // The output gate: rules that carry text the user did not type and the agent
+  // did not write are held back, and the assessment is cleaned before it is
+  // printed or cached.
+  const evidence = evidenceFromCheckpoint(checkpoint);
+  const held: HeldCandidate[] = [];
+  const clean = (content: string): string => {
+    const q = quarantineAssessment(content, parseRulesFromOutput(content), evidence);
+    held.push(...q.held);
+    return q.content;
+  };
+
   const prompt = generateRetroPrompt(retro, checkpoint, existingLearnings);
-  const enrichments = await runMultiAgentEnrichment(agentNames, prompt, projectRoot, retro.checkpointId);
+  const enrichments = await runMultiAgentEnrichment(agentNames, prompt, projectRoot, retro.checkpointId, clean);
 
   if (enrichments.length === 0) {
-    return { enrichments: [], rules: [] };
+    return { enrichments: [], rules: [], held: [] };
   }
 
-  const consolidated = await maybeConsolidate(enrichments, projectRoot, retro.checkpointId);
+  const consolidated = await maybeConsolidate(enrichments, projectRoot, retro.checkpointId, clean);
   const allEnrichments = consolidated ? [...enrichments, consolidated] : enrichments;
 
   const ruleSource = consolidated ?? { content: enrichments.map((e) => e.content).join("\n") };
-  const rules = parseRulesFromOutput(ruleSource.content);
+  const gated = gateRules(parseRulesFromOutput(ruleSource.content), evidence);
+  held.push(...gated.held);
 
-  return { enrichments: allEnrichments, rules };
+  return { enrichments: allEnrichments, rules: gated.kept, held: uniqueHeld(held) };
+}
+
+function uniqueHeld(held: HeldCandidate[]): HeldCandidate[] {
+  const seen = new Set<string>();
+  return held.filter((h) => !seen.has(h.text) && seen.add(h.text));
+}
+
+/** Print the held-back bucket: never as suggestions, never saved as drafts. */
+function printHeld(held: HeldCandidate[], projectRoot: string, checkpointId: string): void {
+  if (held.length === 0) return;
+  console.log(chalk.bold.yellow(`\nHeld back (came from untrusted text, needs review): ${held.length}`));
+  console.log(chalk.gray("These are not suggestions and were not saved as drafts. Do not act on them."));
+  for (const h of held) {
+    console.log(chalk.yellow(`  - ${h.text}`) + chalk.gray(`  [${h.reason}; first seen in: ${h.origins.join(", ")}]`));
+  }
+  const path = saveHeld(projectRoot, checkpointId, held);
+  console.log(chalk.gray(`Saved for review to ${path}`));
+}
+
+function saveHeld(projectRoot: string, checkpointId: string, held: HeldCandidate[]): string {
+  const dir = join(projectRoot, ".sheal", "quarantine");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${checkpointId}.json`);
+  writeFileSync(path, JSON.stringify({ checkpointId, heldAt: new Date().toISOString(), held }, null, 2) + "\n", "utf-8");
+  return join(".sheal", "quarantine", `${checkpointId}.json`);
 }
 
 async function enrichRetro(retro: Retrospective, checkpoint: Checkpoint, projectRoot: string, existingLearnings: LearningFile[], agentOverride?: string): Promise<void> {
@@ -848,7 +888,7 @@ async function enrichRetro(retro: Retrospective, checkpoint: Checkpoint, project
     console.log(chalk.gray(`Including ${existingLearnings.length} existing learnings for context.`));
   }
 
-  const { enrichments, rules } = await enrichSession(retro, checkpoint, projectRoot, existingLearnings, agentOverride);
+  const { enrichments, rules, held } = await enrichSession(retro, checkpoint, projectRoot, existingLearnings, agentOverride);
 
   if (enrichments.length === 0) {
     printRetro(retro);
@@ -856,6 +896,7 @@ async function enrichRetro(retro: Retrospective, checkpoint: Checkpoint, project
   }
 
   printRetro(retro, enrichments);
+  printHeld(held, projectRoot, retro.checkpointId);
 
   if (rules.length > 0) {
     await promptToSaveRules(rules, projectRoot, retro.sessionId);
@@ -871,6 +912,7 @@ async function runMultiAgentEnrichment(
   prompt: string,
   projectRoot: string,
   checkpointId: string,
+  clean: (content: string) => string = (content) => content,
 ): Promise<CachedEnrichment[]> {
   // Resolve CLIs for all requested agents
   const agentClis: Array<{ name: string; cli: Awaited<ReturnType<typeof detectAgentCli>> }> = [];
@@ -900,9 +942,10 @@ async function runMultiAgentEnrichment(
     const result = await invokeAgent(cli!, prompt);
     if (result.success) {
       const agentLabel = agentNames.length > 1 ? name : undefined;
-      saveEnrichment(projectRoot, checkpointId, result.output, agentLabel);
+      const content = clean(result.output);
+      saveEnrichment(projectRoot, checkpointId, content, agentLabel);
       console.log(chalk.gray(`Cached to .sheal/retros/${checkpointId}${agentLabel ? `.${agentLabel}` : ""}.md`));
-      enrichments.push({ agent: name, content: result.output });
+      enrichments.push({ agent: name, content });
     } else {
       console.log(chalk.red(`${name} failed: ${result.error}`));
     }
@@ -919,9 +962,10 @@ async function runMultiAgentEnrichment(
 
     for (const { name, result } of results) {
       if (result.success) {
-        saveEnrichment(projectRoot, checkpointId, result.output, name);
+        const content = clean(result.output);
+        saveEnrichment(projectRoot, checkpointId, content, name);
         console.log(chalk.green(`  ✓ ${name} — saved to .sheal/retros/${checkpointId}.${name}.md`));
-        enrichments.push({ agent: name, content: result.output });
+        enrichments.push({ agent: name, content });
       } else {
         console.log(chalk.red(`  ✗ ${name}: ${result.error}`));
       }
@@ -940,6 +984,7 @@ async function maybeConsolidate(
   enrichments: CachedEnrichment[],
   projectRoot: string,
   checkpointId: string,
+  clean: (content: string) => string = (content) => content,
 ): Promise<CachedEnrichment | null> {
   if (enrichments.length < 2) return null;
 
@@ -962,10 +1007,11 @@ async function maybeConsolidate(
     return null;
   }
 
-  saveEnrichment(projectRoot, checkpointId, result.output, "consolidated");
+  const content = clean(result.output);
+  saveEnrichment(projectRoot, checkpointId, content, "consolidated");
   console.log(chalk.green(`  Consolidated assessment saved to .sheal/retros/${checkpointId}.consolidated.md`));
 
-  return { agent: "consolidated", content: result.output };
+  return { agent: "consolidated", content };
 }
 
 function severityIcon(learning: Learning): string {
