@@ -136,16 +136,20 @@ export function loadSessionsInWindow(opts: {
 
       const sessionPrompts: RawPrompt[] = [];
       for (const session of cp.sessions) {
+        // Only what the person sent: injected entries are type "system", and
+        // subagent briefs or headless prompts were written by an agent.
         const userEntries = session.transcript.filter((e) => e.type === "user");
+        const sent = userEntries.filter((e) => e.origin !== "agent");
         const timed = userEntries.some((e) => e.timestamp);
         // Transcripts without per-message timestamps fall back to the session start.
-        const candidates = timed
-          ? userEntries.map((e) => ({ text: e.content, ts: e.timestamp ?? info.createdAt }))
-          : session.prompts.map((text) => ({ text, ts: info.createdAt }));
-        for (const { text, ts } of candidates) {
+        const candidates: Array<Pick<RawPrompt, "text" | "spans"> & { ts: string }> =
+          userEntries.length > 0
+            ? sent.map((e) => ({ text: e.content, spans: e.spans, ts: (timed && e.timestamp) || info.createdAt }))
+            : session.prompts.map((text) => ({ text, ts: info.createdAt }));
+        for (const { text, spans, ts } of candidates) {
           if (!inWindow(ts, sinceISO, untilISO)) continue;
           if (text && text.length > 5) {
-            sessionPrompts.push({ text, sessionId: info.sessionId, project: project.name, agent: "claude", timestamp: ts });
+            sessionPrompts.push({ text, spans, sessionId: info.sessionId, project: project.name, agent: "claude", timestamp: ts });
           }
         }
       }
@@ -191,9 +195,12 @@ export function loadSessionsInWindow(opts: {
         for (const entry of result.entries) {
           const ts = entry.timestamp ?? info.createdAt;
           if (!inWindow(ts, sinceISO, untilISO)) continue;
-          if (entry.role === "user" && entry.content && entry.content.length > 5) {
+          // Codex injects AGENTS.md and environment context as user messages (origin "system").
+          const sent = entry.origin === undefined || entry.origin === "user" || entry.origin === "forwarded";
+          if (entry.role === "user" && sent && entry.content && entry.content.length > 5) {
             sessionPrompts.push({
               text: entry.content,
+              spans: entry.spans,
               sessionId: info.sessionId,
               project: project.name,
               agent: "codex",

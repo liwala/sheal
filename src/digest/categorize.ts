@@ -9,7 +9,26 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { splitUserText, type TextSpan } from "@liwala/agent-sessions";
 import type { DigestCategory, DigestItem, RawPrompt } from "./types.js";
+
+/**
+ * The words a digest may read as the person's intent: what they typed, with
+ * pasted, forwarded and injected text left out. A message whose own words
+ * only introduce pasted text ("Summarise these notes:") has no intent of its
+ * own to automate, so it gives nothing.
+ */
+export function intentText(p: RawPrompt): string {
+  const spans: TextSpan[] = p.spans ?? splitUserText(p.text);
+  const own = spans
+    .filter((s) => s.origin === "user")
+    .map((s) => s.text)
+    .join("")
+    .trim();
+  const elsewhere = spans.some((s) => s.origin !== "user" && s.origin !== "system" && s.text.trim());
+  if (elsewhere && own.endsWith(":")) return "";
+  return own;
+}
 
 interface CategoryRule {
   category: DigestCategory;
@@ -211,14 +230,18 @@ export function categorizePrompts(prompts: RawPrompt[]): {
     // Skip noise
     if (isNoise(p.text)) continue;
 
-    const key = normalize(p.text);
+    // Only the person's own words count as intent; text from elsewhere never does.
+    const text = intentText(p);
+    if (!text || isNoise(text)) continue;
+
+    const key = normalize(text);
     if (!key || key.length < 5) continue;
 
-    const category = categorize(p.text);
+    const category = categorize(text);
 
     if (!groups.has(key)) {
       groups.set(key, {
-        description: cleanDescription(p.text.split("\n")[0]),
+        description: cleanDescription(text.split("\n")[0]),
         category,
         sessionIds: new Set(),
         projects: new Set(),

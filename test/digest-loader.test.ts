@@ -68,7 +68,10 @@ vi.mock("@liwala/agent-sessions", () => ({
       cwd: "/tmp/codex-proj",
       timestamp: "2026-05-01T11:00:00.000Z",
     },
-    entries: [{ role: "user", content: "Codex user prompt" }],
+    entries: [
+      { role: "user", content: "# AGENTS.md instructions for /tmp/codex-proj", origin: "system" },
+      { role: "user", content: "Codex user prompt", origin: "user" },
+    ],
   }),
   listAmpProjects: () => [],
 }));
@@ -86,5 +89,7 @@ describe("loadSessionsInWindow", () => {
     expect(result.prompts.map((p) => p.agent).sort()).toEqual(["claude", "codex"]);
     expect(result.agentScans.find((s) => s.agent === "claude")?.sessionCount).toBe(1);
     expect(result.agentScans.find((s) => s.agent === "codex")?.sessionCount).toBe(1);
+    // Text the agent tool injected is never read as a prompt.
+    expect(result.prompts.map((p) => p.text)).not.toContain("# AGENTS.md instructions for /tmp/codex-proj");
   });
 });

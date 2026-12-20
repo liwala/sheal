@@ -5,6 +5,8 @@
  * categorizes user prompts, counts frequency, and tracks token usage.
  */
 
+import type { TextSpan } from "@liwala/agent-sessions";
+
 export type DigestCategory = "SKILLS" | "AGENTS" | "SCHEDULED_TASKS" | "CLAUDE_MD";
 
 export interface DigestItem {
@@ -83,6 +85,8 @@ export interface RawPrompt {
   project: string;
   agent: string;
   timestamp: string;
+  /** Who wrote each part of the text, when the reader tagged it. Without spans, the text is split here. */
+  spans?: TextSpan[];
 }
 
 /** Agent scan status for graceful degradation reporting (#10) */
