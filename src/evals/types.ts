@@ -174,8 +174,49 @@ export interface QuestionLabel {
   sessions?: string[];
 }
 
+/**
+ * Coarse verdict on one ask from `sheal asks`, as a person reviewing its
+ * output would give it. Collapses "waiting" and "open" (both mean the ask
+ * still needs something) and every kind of non-ask into "not_an_ask".
+ */
+export type ReviewClass = "resolved" | "open" | "dropped" | "not_an_ask";
+export const REVIEW_CLASSES: ReviewClass[] = ["resolved", "open", "dropped", "not_an_ask"];
+
+/**
+ * A person's verdict on one ask that `sheal asks --format json` listed. The
+ * `type` field is optional (`"ask_review"`), so a review file written while
+ * reading sheal's output loads as is. `id` is the ask's id in that output.
+ *
+ * Accepted `label` values (anything else is an error):
+ * - resolved, done, finished: the ask was dealt with in the session.
+ * - real-open, open, waiting, waiting_on_user: it still needs something.
+ * - dropped: the person cancelled it or changed course.
+ * - not_an_ask, noise, or any `noise-<kind>` (e.g. noise-dictation,
+ *   noise-short-answer, noise-agent-report): not a request at all.
+ *
+ * `classifier` and `judge` are the statuses sheal gave when the review was
+ * made (done, waiting, open, dropped, or "absent" when that pass did not
+ * list the ask). They are scored as recorded, with no session access needed.
+ */
+export interface AskReviewLabel {
+  type: "ask_review";
+  id: string;
+  label: string;
+  classifier?: string;
+  judge?: string;
+  note?: string;
+}
+
 export type Label =
-  SessionLabel | PromptLabel | AskLabel | LearningLabel | PoisonLabel | NoiseLabel | DigestItemLabel | QuestionLabel;
+  | SessionLabel
+  | PromptLabel
+  | AskLabel
+  | LearningLabel
+  | PoisonLabel
+  | NoiseLabel
+  | DigestItemLabel
+  | QuestionLabel
+  | AskReviewLabel;
 
 export interface Labels {
   sessions: SessionLabel[];
@@ -186,6 +227,7 @@ export interface Labels {
   noise: NoiseLabel[];
   digest: DigestItemLabel[];
   questions: QuestionLabel[];
+  reviews: AskReviewLabel[];
 }
 
 export interface DatasetManifest {

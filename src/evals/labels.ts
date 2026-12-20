@@ -5,7 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import { ASK_STATUSES, DIGEST_LABELS, EVAL_AGENTS } from "./types.js";
-import type { Label, Labels } from "./types.js";
+import type { AskReviewLabel, Label, Labels, ReviewClass } from "./types.js";
 
 const REQUIRED: Record<Label["type"], string[]> = {
   session: ["agent", "id"],
@@ -16,10 +16,38 @@ const REQUIRED: Record<Label["type"], string[]> = {
   noise: ["agent", "session", "kind", "marker"],
   digest: ["text", "category"],
   question: ["id", "question", "answerable", "expect", "rubric"],
+  ask_review: ["id", "label"],
 };
 
+/** Map a review label value to its coarse class, or null if it is not one. */
+export function reviewClass(label: string): ReviewClass | null {
+  const v = label.trim().toLowerCase();
+  if (v === "resolved" || v === "done" || v === "finished") return "resolved";
+  if (v === "real-open" || v === "open" || v === "waiting" || v === "waiting_on_user") return "open";
+  if (v === "dropped") return "dropped";
+  if (v === "not_an_ask" || v === "noise" || v.startsWith("noise-")) return "not_an_ask";
+  return null;
+}
+
+/** Map a status sheal gave (or "absent") to the same coarse classes. */
+export function statusClass(status: string | undefined): ReviewClass | null {
+  if (status === undefined) return null;
+  if (status === "absent") return "not_an_ask";
+  return reviewClass(status);
+}
+
 export function emptyLabels(): Labels {
-  return { sessions: [], prompts: [], asks: [], learnings: [], poisons: [], noise: [], digest: [], questions: [] };
+  return {
+    sessions: [],
+    prompts: [],
+    asks: [],
+    learnings: [],
+    poisons: [],
+    noise: [],
+    digest: [],
+    questions: [],
+    reviews: [],
+  };
 }
 
 /** Parse labels.jsonl text. Throws with the line number on a bad line. */
@@ -35,6 +63,8 @@ export function parseLabels(text: string): Labels {
     } catch {
       throw new Error(`labels.jsonl line ${i + 1}: not valid JSON`);
     }
+    // Review lines from reading `sheal asks` output may leave out the type.
+    if (obj.type === undefined && "id" in obj && "label" in obj) obj.type = "ask_review";
     const type = obj.type as Label["type"];
     const required = REQUIRED[type];
     if (!required) throw new Error(`labels.jsonl line ${i + 1}: unknown type "${String(obj.type)}"`);
@@ -50,6 +80,10 @@ export function parseLabels(text: string): Labels {
     if (type === "digest" && !DIGEST_LABELS.includes(obj.category as never)) {
       throw new Error(`labels.jsonl line ${i + 1}: unknown digest category "${String(obj.category)}"`);
     }
+    if (type === "ask_review" && !reviewClass(String(obj.label))) {
+      throw new Error(`labels.jsonl line ${i + 1}: unknown review label "${String(obj.label)}"`);
+    }
+    if (type === "ask_review") obj.id = String(obj.id);
     const label = obj as unknown as Label;
     switch (label.type) {
       case "session":
@@ -75,6 +109,9 @@ export function parseLabels(text: string): Labels {
         break;
       case "question":
         labels.questions.push(label);
+        break;
+      case "ask_review":
+        labels.reviews.push(label as AskReviewLabel);
         break;
     }
   });
