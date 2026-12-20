@@ -16,6 +16,7 @@ import { runAsksJudgeSuite, runAsksReviewSuite, runAsksSuite } from "./suites/as
 import { runDigestEnrichSuite, runDigestRulesSuite, runDigestWindowSuite } from "./suites/digest.js";
 import { runHardRulesSuite, runLearningsSuite } from "./suites/learnings.js";
 import { runParseSuites } from "./suites/parse.js";
+import { runPromisesSuite } from "./suites/promises.js";
 import { runQuarantineSuite } from "./suites/quarantine.js";
 
 export const DETERMINISTIC_SUITES = [
@@ -27,6 +28,7 @@ export const DETERMINISTIC_SUITES = [
   "asks",
   "asks-review",
   "quarantine",
+  "promises",
 ] as const;
 export const MODEL_SUITES = ["learnings", "hard-rules", "asks-judge", "digest-enrich", "ask-answers"] as const;
 export const ALL_SUITES = [...DETERMINISTIC_SUITES, ...MODEL_SUITES];
@@ -124,6 +126,8 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
       );
     }
     if (want.has("quarantine")) await safe("quarantine", "deterministic", () => runQuarantineSuite(ds));
+    // Its own nineteen cases, whatever the dataset.
+    if (want.has("promises")) await safe("promises", "deterministic", () => runPromisesSuite());
     for (const name of MODEL_SUITES) {
       if (!want.has(name)) continue;
       if (!client) {

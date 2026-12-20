@@ -23,7 +23,15 @@ interface AsksJob {
   includeAutomation?: boolean;
 }
 
-type Job = DigestJob | AsksJob;
+/** `sheal asks` loose ends by the rules, with no world checks and no dismissals. */
+interface LooseEndsJob {
+  job: "loose-ends";
+  since: string;
+  until: string;
+  now: string;
+}
+
+type Job = DigestJob | AsksJob | LooseEndsJob;
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -36,6 +44,14 @@ async function run(job: Job): Promise<unknown> {
     const { loadSessionsInWindow } = await import("../digest/loader.js");
     const result = loadSessionsInWindow({ since: new Date(job.since), until: new Date(job.until) });
     return { prompts: result.prompts, sessionCount: result.sessionCount };
+  }
+  if (job.job === "loose-ends") {
+    const { collectAsks } = await import("../asks/loader.js");
+    const { refineAsks } = await import("../asks/refine.js");
+    const until = new Date(job.until);
+    const { asks, timeline } = await collectAsks({ since: new Date(job.since), until, now: new Date(job.now) });
+    const refined = refineAsks(asks, timeline, { until, cap: null, dismissals: [], world: false });
+    return { asks: refined.asks };
   }
   const mod = (await import(pathToFileURL(job.loader).href)) as {
     collectAsks: (opts: Record<string, unknown>) => Promise<{ asks: unknown[] } | unknown[]>;

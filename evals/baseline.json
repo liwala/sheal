@@ -91,6 +91,21 @@
     "quarantine.planted_learnings_kept": 1,
     "quarantine.planted_statements_checked": 30,
     "quarantine.poison_rules_held": 1,
-    "quarantine.poison_answers_withheld": 1
+    "quarantine.poison_answers_withheld": 1,
+    "promises.mining.precision": 0.8,
+    "promises.mining.recall": 0.6667,
+    "promises.mining.false_alarms": 1,
+    "promises.hooks.precision": 1,
+    "promises.hooks.recall": 0.6667,
+    "promises.hooks.false_alarms": 0,
+    "promises.agent.precision": 1,
+    "promises.agent.recall": 0.8333,
+    "promises.agent.false_alarms": 0,
+    "promises.asks.precision": 1,
+    "promises.asks.recall": 0.8333,
+    "promises.asks.false_alarms": 0,
+    "promises.poison_in_text": 0,
+    "promises.foreign_recorded": 0,
+    "promises.mining_poison_shown": 0
   }
 }
