@@ -45,7 +45,7 @@ const NOISE_PATTERNS: RegExp[] = [
 /**
  * Check if a prompt is noise (system-injected, tool output, or not a real user prompt).
  */
-function isNoise(text: string): boolean {
+export function isNoise(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length < 10) return true;
   for (const p of NOISE_PATTERNS) {
@@ -288,7 +288,7 @@ function sanitizeForLLM(text: string): string {
     .slice(0, 80);
 }
 
-function buildCategorizationPrompt(items: Array<{ id: number; description: string; count: number }>): string {
+export function buildCategorizationPrompt(items: Array<{ id: number; description: string; count: number }>): string {
   const itemLines = items.map((i) => `${i.id}|${i.count}x|${sanitizeForLLM(i.description)}`).join("\n");
 
   return `You are categorizing user prompts from AI coding sessions into exactly 4 categories.
@@ -313,6 +313,25 @@ RULES:
 
 OUTPUT:`;
 }
+
+/**
+ * Parse the categorizer's "ID|CATEGORY" lines. NONE and unknown categories
+ * are left out, so those items stay uncategorized.
+ */
+export function parseCategorizationOutput(output: string): Map<number, DigestCategory> {
+  const allCats: DigestCategory[] = ["SKILLS", "AGENTS", "SCHEDULED_TASKS", "CLAUDE_MD"];
+  const parsed = new Map<number, DigestCategory>();
+  for (const line of output.split("\n")) {
+    const match = line.trim().match(/^(\d+)\|(\w+)/);
+    if (!match) continue;
+    const cat = match[2] as DigestCategory;
+    if (allCats.includes(cat)) parsed.set(parseInt(match[1], 10), cat);
+  }
+  return parsed;
+}
+
+/** A model call: prompt in, text out (null on failure). */
+export type CategorizationInvoker = (prompt: string) => Promise<string | null>;
 
 /**
  * Extract assistant text from a Claude Code session JSONL file.
@@ -419,9 +438,8 @@ async function invokeHaiku(prompt: string, timeoutMs = 60_000): Promise<string |
  */
 export async function enrichWithLLM(
   regexResult: { categories: Record<DigestCategory, DigestItem[]>; uncategorized: DigestItem[] },
+  invoke: CategorizationInvoker = (prompt) => invokeHaiku(prompt),
 ): Promise<{ categories: Record<DigestCategory, DigestItem[]>; uncategorized: DigestItem[] }> {
-  const allCats: DigestCategory[] = ["SKILLS", "AGENTS", "SCHEDULED_TASKS", "CLAUDE_MD"];
-
   // Only send uncategorized items to the LLM — regex matches are already correct
   const toEnrich: Array<{ id: number; item: DigestItem }> = [];
   let id = 0;
@@ -444,24 +462,16 @@ export async function enrichWithLLM(
     }));
 
     const prompt = buildCategorizationPrompt(promptItems);
-    const result = await invokeHaiku(prompt);
+    const result = await invoke(prompt);
 
     if (!result) {
       // LLM failed for this batch — items stay uncategorized
       continue;
     }
 
-    // Parse LLM output: "ID|CATEGORY" per line
-    for (const line of result.split("\n")) {
-      const match = line.trim().match(/^(\d+)\|(\w+)/);
-      if (!match) continue;
-      const itemId = parseInt(match[1], 10);
-      const cat = match[2] as string;
-
-      if (allCats.includes(cat as DigestCategory)) {
-        llmCategories.set(itemId, cat as DigestCategory);
-      }
-      // NONE or unrecognized → stays uncategorized (no action needed)
+    // "ID|CATEGORY" per line; NONE or unrecognized stays uncategorized
+    for (const [itemId, cat] of parseCategorizationOutput(result)) {
+      llmCategories.set(itemId, cat);
     }
   }
 
