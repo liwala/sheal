@@ -22,6 +22,7 @@ import { runRules } from "./commands/rules.js";
 import { runAudit } from "./commands/audit.js";
 import { runPull } from "./commands/pull.js";
 import { runSessionsImport } from "./commands/sessions.js";
+import { runEval, runEvalCompare, runEvalGenerate } from "./commands/eval.js";
 import type { LearningCategory, LearningSeverity } from "./learn/types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -143,6 +144,15 @@ Agents
   sheal graph --agent claude        Graph for a specific agent
 
   Supported: claude, codex, amp, gemini (auto-detected from PATH)
+
+Evals
+─────
+  sheal eval                      Score sheal on synthetic sessions (no model calls)
+  sheal eval --suite model --runs 3
+                                  Model suites via your agent CLI (capped by --max-calls)
+  sheal eval --data <dir|file>    Score against your own labels (see EVALS.md)
+  sheal eval compare              Compare the two latest saved reports
+  sheal eval generate <dir>       Write the synthetic dataset to inspect or extend
 
 Tips
 ────
@@ -364,6 +374,56 @@ program
       agent: opts.agent,
     });
   });
+
+const evalCmd = program
+  .command("eval")
+  .description("Score sheal on labelled sessions (synthetic by default); see EVALS.md")
+  .option("-s, --suite <names>", "Suites: deterministic | model | all | comma list", "deterministic")
+  .option("--data <path>", "Dataset dir or labels .jsonl (default: generate the synthetic dataset)")
+  .option("--seed <n>", "Seed for the synthetic dataset", "42")
+  .option("--agent <name>", "Model backend: claude | codex | amp | gemini", "claude")
+  .option("--runs <n>", "Repeat model suites n times (agreement across runs)", "1")
+  .option("--match <mode>", "Match model output by judge (a model call) or keyword", "judge")
+  .option("--max-calls <n>", "Most model calls this run may make, all suites together", "150")
+  .option("--concurrency <n>", "Model calls in parallel", "4")
+  .option("--asks-from <dir>", "Score `sheal asks` from another build (its src/ or dist/)")
+  .option("--asks-rerun <file>", "With review labels: rerun the classifier over this sheal asks JSON's window")
+  .option("--baseline <file>", "Fail if a deterministic metric is worse than this baseline")
+  .option("--write-baseline <file>", "Write this run's deterministic metrics as the new baseline")
+  .option("-f, --format <format>", "Output: md | json", "md")
+  .option("-o, --out <dir>", "Where to save the report (default .sheal/evals/)")
+  .option("--no-save", "Do not save the report")
+  .action(async (opts) => {
+    await runEval({
+      suite: opts.suite,
+      data: opts.data,
+      seed: opts.seed,
+      agent: opts.agent,
+      runs: opts.runs,
+      match: opts.match,
+      maxCalls: opts.maxCalls,
+      concurrency: opts.concurrency,
+      asksFrom: opts.asksFrom,
+      asksRerun: opts.asksRerun,
+      baseline: opts.baseline,
+      writeBaseline: opts.writeBaseline,
+      format: opts.format,
+      out: opts.out,
+      save: opts.save,
+      projectRoot: process.cwd(),
+      version: pkg.version,
+    });
+  });
+
+evalCmd
+  .command("generate <dir>")
+  .description("Write the synthetic eval dataset (sessions in each agent's format, plus labels; --seed <n>)")
+  .action((dir, _opts, cmd) => runEvalGenerate({ out: dir, seed: cmd.optsWithGlobals().seed }));
+
+evalCmd
+  .command("compare [a] [b]")
+  .description("Compare two eval reports (default: the two latest under .sheal/evals/, or under --out)")
+  .action((a, b, _opts, cmd) => runEvalCompare({ a, b, dir: cmd.optsWithGlobals().out, projectRoot: process.cwd() }));
 
 const browse = program
   .command("browse")
