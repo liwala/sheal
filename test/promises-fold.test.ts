@@ -109,14 +109,44 @@ describe("later items and agent promises", () => {
     expect(items.get("p-r2")!.status).toBe("open");
   });
 
-  it("a promise without report-back is not closed by a later unrelated turn", () => {
+  it("a lasting promise (later, to someone else, about a reference) is not closed by a later unrelated turn", () => {
     const items = byId([
-      add("p-c", 2, { kind: "promise", by: "agent", text: "I'll open the follow-up PR after the release" }),
+      add("p-c", 2, { kind: "promise", by: "agent", text: "I'll open the follow-up PR after the release", lasting: true }),
       turn(2, { promised: ["p-c"] }),
       add("p-b", 10),
       turn(12),
     ]);
     expect(items.get("p-c")!.status).toBe("open");
+  });
+
+  it("a promise about the next bit of work is superseded when she moves on to a new ask", () => {
+    const items = byId([
+      add("p-a", 0),
+      add("p-n", 2, { kind: "promise", by: "agent", text: "I'll clean up the CSS next." }),
+      turn(2, { promised: ["p-n"] }),
+      add("p-b", 10),
+      turn(12),
+    ]);
+    expect(items.get("p-n")).toMatchObject({ status: "superseded", supersededBy: "p-b", closedBy: "rule" });
+  });
+
+  it("after her short go-ahead, the next end of a turn settles a promise about the next bit of work", () => {
+    const items = byId([
+      add("p-a", 0),
+      add("p-n", 2, { kind: "promise", by: "agent", text: "I'll clean up the CSS next." }),
+      add("p-l", 2, { kind: "promise", by: "agent", text: "I'll ping Sam once CI passes.", lasting: true }),
+      turn(2, { promised: ["p-n", "p-l"] }),
+      // "ok, go" is not an ask: no add, then the agent's next turn ends.
+      turn(12),
+    ]);
+    expect(items.get("p-n")).toMatchObject({ status: "done", closedBy: "rule" });
+    expect(items.get("p-n")!.evidence).toContain("went on");
+    expect(items.get("p-l")!.status).toBe("open");
+  });
+
+  it("a promise the session ended on stays open", () => {
+    const items = byId([add("p-a", 0), add("p-n", 2, { kind: "promise", by: "agent", text: "Next step: switch the login route." }), turn(2, { promised: ["p-n"] })]);
+    expect(items.get("p-n")!.status).toBe("open");
   });
 
   it("close when a later turn names their id as done", () => {
@@ -140,6 +170,39 @@ describe("later items and agent promises", () => {
     expect(items.get("p-c")!.evidence).toContain("#57");
     // Same number, other repo: a different #57.
     expect(items.get("p-x")!.status).toBe("open");
+  });
+
+  it("close when a later turn in the same repo reports doing it, in the same words", () => {
+    const items = byId([
+      add("p-n", 2, { kind: "promise", by: "agent", text: "Next step: wire the export button to the CSV writer." }),
+      add("p-o", 2, { kind: "promise", by: "agent", text: "Next step: add a test for empty reports." }),
+      add("p-x", 2, { kind: "promise", by: "agent", text: "Next step: wire the export button to the CSV writer.", repo: "/work/other", cwd: "/work/other" }),
+      turn(2, { promised: ["p-n", "p-o", "p-x"] }),
+      { ...turn(90), session: "sess-2", doneTexts: ["Wired the button to the CSV writer; it downloads report.csv."] } as PromiseEvent,
+    ]);
+    expect(items.get("p-n")).toMatchObject({ status: "done", closedBy: "rule" });
+    expect(items.get("p-n")!.evidence).toContain("Wired the button");
+    expect(items.get("p-o")!.status).toBe("open");
+    expect(items.get("p-x")!.status).toBe("open");
+  });
+
+  it("one shared word is not enough to close a promise", () => {
+    const items = byId([
+      add("p-n", 2, { kind: "later", text: "Tomorrow, rerun the load test against staging." }),
+      turn(2),
+      add("p-b", 10),
+      turn(12, { doneTexts: ["Deployed the new build to staging."] }),
+    ]);
+    expect(items.get("p-n")!.status).toBe("open");
+  });
+
+  it("the turn that makes a promise does not close it with its own report", () => {
+    const items = byId([
+      add("p-a", 0),
+      add("p-n", 2, { kind: "promise", by: "agent", text: "Next step: switch the login route to the new session module." }),
+      turn(2, { promised: ["p-n"], doneTexts: ["Moved the session code into the new session module for the login route."] }),
+    ]);
+    expect(items.get("p-n")!.status).toBe("open");
   });
 
   it("a reference reported done before the promise was made does not close it", () => {
@@ -167,7 +230,7 @@ describe("her words and explicit closing", () => {
 
   it("'never mind' does not drop older promises from earlier turns", () => {
     const items = byId([
-      add("p-old", 0, { kind: "promise", by: "agent" }),
+      add("p-old", 0, { kind: "promise", by: "agent", lasting: true }),
       turn(0, { promised: ["p-old"] }),
       add("p-b", 5),
       turn(6),

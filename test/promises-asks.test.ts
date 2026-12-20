@@ -67,7 +67,7 @@ describe("sheal asks with recorded promises", () => {
     const asks = [ask("a1", 0), ask("a2", 10)];
     const events: PromiseEvent[] = [
       add("p-1", 0),
-      add("p-c", 2, { kind: "promise", by: "agent", text: "I'll comment on #41 once CI is green", refs: ["#41"] }),
+      add("p-c", 2, { kind: "promise", by: "agent", text: "I'll comment on #41 once CI is green", refs: ["#41"], lasting: true }),
       turn(2, { promised: ["p-c"] }),
       add("p-3", 10),
       turn(11),
@@ -137,6 +137,29 @@ describe("replaying a Claude Code transcript through the hooks", () => {
       ["promise", "done"],
     ]);
     expect(r.prompts.map((p) => p.uuid)).toEqual([`user-${at(0)}`]);
+  });
+
+  it("fires one stop hook per turn, with the whole final message, as Claude Code does", async () => {
+    tmp = mkdtempSync(join(tmpdir(), "sheal-replay-"));
+    const path = join(tmp, "s1.jsonl");
+    // Claude Code writes each block of a message as its own record, and marks a text block
+    // before a tool call end_turn too; the turn ends only at the next prompt.
+    const asst = (ts: string, id: string, content: unknown[], stop: string) =>
+      rec("assistant", ts, content, { message: { id, role: "assistant", stop_reason: stop, content } });
+    const lines = [
+      rec("user", at(0), "Regenerate the API docs.", { promptSource: "typed" }),
+      asst(at(1), "m1", [{ type: "text", text: "I'll rebuild the schema first." }], "end_turn"),
+      asst(at(1), "m1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "make docs" } }], "tool_use"),
+      rec("user", at(2), [{ type: "tool_result", tool_use_id: "t1", content: "ok" }], { toolUseResult: {} }),
+      asst(at(3), "m2", [{ type: "thinking", thinking: "done" }], "end_turn"),
+      asst(at(3), "m2", [{ type: "text", text: "Regenerated the API docs from the new schema." }], "end_turn"),
+      asst(at(3), "m2", [{ type: "text", text: "I'll ping Sam about the new docs tomorrow." }], "end_turn"),
+    ];
+    writeFileSync(path, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    const r = await replayClaudeTranscript(path);
+    expect(r.stops).toHaveLength(1);
+    const items = foldPromises(r.events).items.filter((i) => i.by === "agent");
+    expect(items.map((i) => i.text)).toEqual(["I'll ping Sam about the new docs tomorrow."]);
   });
 
   it("feeds sheal asks end to end: a moved-on question is not a loose end, a promise is", () => {

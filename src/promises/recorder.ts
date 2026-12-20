@@ -118,7 +118,7 @@ export function recordStop(input: StopInput): PromiseEvent[] {
     };
     if (p.refs.length) e.refs = p.refs;
     if (p.reportBack) e.reportBack = true;
-    if (p.waitsOn) e.waitsOn = p.waitsOn;
+    if (p.lasting) e.lasting = true;
     if (g.withheld) e.withheld = g.withheld;
     if (promised.includes(e.id)) continue;
     events.push(e);
@@ -129,6 +129,7 @@ export function recordStop(input: StopInput): PromiseEvent[] {
   if (promised.length) turn.promised = promised;
   if (d.doneIds.length) turn.doneIds = d.doneIds;
   if (d.doneRefs.length) turn.doneRefs = d.doneRefs;
+  if (d.doneTexts.length) turn.doneTexts = d.doneTexts;
   if (d.question) turn.question = true;
   if (held) turn.held = held;
   events.push(turn);

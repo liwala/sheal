@@ -86,9 +86,14 @@ export function readClaudeTurn(path: string, maxBytes = TURN_TAIL_BYTES): Claude
   const spans: TextSpan[] = [];
   const calls = new Map<string, { name?: string; input?: unknown }>();
   let lastText: string | undefined;
+  let lastId: unknown;
   for (const rec of recs.slice(start)) {
     if (rec.type === "assistant") {
       const texts: string[] = [];
+      // Claude Code writes each block of a message as its own record; the final message is all of them.
+      const id = (rec.message as Record<string, unknown> | undefined)?.id;
+      if (id === undefined || id !== lastId) lastText = undefined;
+      lastId = id;
       for (const b of blocks(rec)) {
         if (b.type === "text" && typeof b.text === "string") texts.push(b.text);
         if (b.type === "tool_use") {
@@ -100,8 +105,9 @@ export function readClaudeTurn(path: string, maxBytes = TURN_TAIL_BYTES): Claude
       if (texts.length) {
         const t = texts.join("\n");
         spans.push({ origin: "agent", kind: "reply", text: t });
-        lastText = t;
+        lastText = lastText ? `${lastText}\n${t}` : t;
       }
+      if (blocks(rec).some((b) => b.type === "tool_use")) lastText = undefined;
       continue;
     }
     const results = blocks(rec).filter((b) => b.type === "tool_result");

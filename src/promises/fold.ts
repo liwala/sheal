@@ -13,6 +13,7 @@
  * - "never mind" right after a turn drops what that turn left open.
  */
 
+import { tokenize } from "../asks/topic.js";
 import type { AddEvent, PromiseEvent, PromiseItem, PromiseState, TurnEvent } from "./types.js";
 
 interface SessionRun {
@@ -24,6 +25,26 @@ interface SessionRun {
 
 function shortSha(sha: string | undefined): string {
   return (sha ?? "").slice(0, 12);
+}
+
+/** An open agent promise about its next bit of work: not for later, not to someone else, not a report-back. */
+function isNextWork(it: PromiseItem): boolean {
+  return it.status === "open" && it.by === "agent" && it.kind === "promise" && it.via === "hook" && !it.lasting && !it.reportBack;
+}
+
+/** Words a promise and a report share, allowing "wire" to meet "wired". */
+function wordMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return short.length >= 4 && long.startsWith(short) && long.length - short.length <= 3;
+}
+
+/** The report names the promise: at least two of its words, and at least half of them. */
+function sameWords(promise: string, report: string[]): boolean {
+  const words = [...tokenize(promise)].filter((w) => !w.startsWith("#") && !/^(?:step|steps)$/.test(w));
+  if (words.length < 2) return false;
+  const shared = words.filter((w) => report.some((r) => wordMatch(w, r))).length;
+  return shared >= 2 && shared * 2 >= words.length;
 }
 
 function sameRepo(a: PromiseItem, e: { repo?: string; cwd?: string }): boolean {
@@ -70,6 +91,11 @@ export function foldPromises(events: PromiseEvent[]): PromiseState {
           const p = items.get(id);
           if (p?.status === "open") close(p, "superseded", e.at, "rule", "you sent another prompt before the turn ended", e.id);
         }
+        // The agent's next bit of work, when she moves on to something else instead.
+        for (const id of r.lastTurn) {
+          const p = items.get(id);
+          if (p && isNextWork(p)) close(p, "superseded", e.at, "rule", "you moved on to a new ask", e.id);
+        }
         r.pending = [e.id];
         r.lastTurn = [e.id];
       } else if (e.kind === "later" && e.via === "hook") {
@@ -106,6 +132,14 @@ export function foldPromises(events: PromiseEvent[]): PromiseState {
     const r = run(e.session);
     const promised = (e.promised ?? []).filter((id) => items.has(id));
     const settled: string[] = [];
+
+    // No new ask since the last turn ("ok", "go", a wake-up): the agent went on with what it said it would do next.
+    if (r.pending.length === 0) {
+      for (const id of r.lastTurn) {
+        const it = items.get(id);
+        if (it && isNextWork(it) && !promised.includes(id)) close(it, "done", e.at, "rule", `the agent went on at ${e.at.slice(0, 16)}, with no new ask in between`);
+      }
+    }
 
     for (const id of r.pending) {
       const it = items.get(id);
@@ -146,6 +180,18 @@ export function foldPromises(events: PromiseEvent[]): PromiseState {
       }
     }
 
+    // "Wired the button to the writer" after "Next step: wire the button to the writer".
+    if (e.doneTexts?.length) {
+      const here = e.repo || e.cwd ? { repo: e.repo, cwd: e.cwd } : (where.get(e.session) ?? {});
+      const reports = e.doneTexts.map((x) => ({ text: x, words: [...tokenize(x)] }));
+      for (const it of items.values()) {
+        if (it.status !== "open" || it.kind === "ask" || promised.includes(it.id) || it.at >= e.at) continue;
+        if (!sameRepo(it, here)) continue;
+        const hit = reports.find((rep) => sameWords(it.text, rep.words));
+        if (hit) close(it, "done", e.at, "rule", `the agent reported: "${hit.text.slice(0, 100)}" at ${e.at.slice(0, 16)}`);
+      }
+    }
+
     r.pending = [];
     r.lastTurn = [...settled, ...promised];
   }
@@ -170,6 +216,7 @@ function toItem(e: AddEvent): PromiseItem {
     status: "open",
   };
   if (e.reportBack) it.reportBack = true;
+  if (e.lasting) it.lasting = true;
   if (e.waitsOn) it.waitsOn = e.waitsOn;
   if (e.withheld) it.withheld = e.withheld;
   return it;

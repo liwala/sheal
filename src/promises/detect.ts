@@ -40,13 +40,16 @@ export interface AgentPromise {
   text: string;
   refs: string[];
   reportBack?: boolean;
-  waitsOn?: "me";
+  /** For later, to someone else or about a reference: it outlives the next turn. */
+  lasting?: boolean;
 }
 
 export interface TurnEndDetection {
   promises: AgentPromise[];
   doneIds: string[];
   doneRefs: string[];
+  /** Sentences that report work done, to match against earlier promises. */
+  doneTexts: string[];
   /** Ended on a question or an offer. */
   question: boolean;
 }
@@ -83,8 +86,15 @@ const EVENT_LATER =
 const EXPLICIT_LATER =
   /\b(?:remind me|don't forget|do not forget|remember to|follow up (?:on|with)|check back|circle back|come back to (?:this|it)|revisit (?:this|it)|park (?:this|it)|for later)\b|\b(?:todo|to-do)\s*:/i;
 
+/** "maybe we cut the release tomorrow?": thinking aloud, not asking for it. */
+const MUSING = /^(?:\W*)(?:maybe|perhaps|should we|shall we|what if|could we|do we|would it)\b[^?]*\?\s*$/i;
+
 function isLater(sentence: string): boolean {
   return TIME_LATER.test(sentence) || EVENT_LATER.test(sentence) || EXPLICIT_LATER.test(sentence);
+}
+
+function isHerLater(sentence: string): boolean {
+  return isLater(sentence) && !MUSING.test(sentence);
 }
 
 const DROP_ID = /\b(?:drop|dropped|not needed|no longer|cancel(?:led)?|never ?mind|forget)\b/i;
@@ -111,7 +121,7 @@ export function detectPrompt(raw: string): PromptDetection {
   if (isShortReply(own)) return out;
 
   const ss = sentences(own);
-  const later = ss.filter(isLater);
+  const later = ss.filter(isHerLater);
   out.later = later.map((s) => redactSecrets(clip(s)));
   if (later.length < ss.length) out.ask = redactSecrets(clip(own));
   return out;
@@ -131,30 +141,60 @@ const OFFER_WORDS =
 /** A question that asks for the go-ahead on the plan before it. */
 const GO_AHEAD =
   /\b(?:shall I|should I|ok(?:ay)? to|go ahead|proceed|sound (?:good|ok|okay|right)|does (?:that|this) (?:sound|work|look)|want me to (?:go ahead|proceed|start|do (?:it|that|this)))\b[^?]*\?\s*$/i;
-const WAITS_ON_HER = /\b(?:once|when|after|as soon as)\s+you(?:'ve|'re| have| are)?\b|\byour (?:ok|go|go-ahead|review|approval|call|answer)\b/i;
+/** It waits on her doing something first: "once you've looked", "tell me when ... and I'll", "say go and I'll". */
+const WAITS_ON_HER = new RegExp(
+  [
+    String.raw`\b(?:once|when|after|if|as soon as|until)\s+you(?:'ve|'re|'d| have| are)?\b`,
+    String.raw`\byour (?:ok|go|go-ahead|review|approval|call|answer|click|choice|pick)\b`,
+    String.raw`^(?:\W*)(?:tell|send|give|show|point|let|run|say|click|tick|set|open|paste|share|reply|pick|choose|approve|confirm|sign|create|install|turn|make|put|type|enter|restart|log|grant|add|drop|move)\b[^.]*?(?:\band|\bthen|,)\s+(?:then\s+)?(?:I'll|I will)\b`,
+    String.raw`^(?:if|when|once|after)\b[^,.]*,\s*(?:\w+\s+){0,6}?and (?:I'll|I will)\b`,
+    String.raw`^(?:\W*)if (?:that|this|it|the plan) (?:sounds|looks|works|is)\b`,
+  ].join("|"),
+  "i",
+);
 const ADDRESSES_HER = /\b(?:you|your)\b/i;
+
+/** "..., which I will not do", "I won't deploy until ...": a refusal, not a promise. */
+const REFUSED = /\b(?:won't|will not|would not|wouldn't|not going to|(?:I'll|I will) never)\b/i;
+/** Quoted words and table rows are not the agent speaking. */
+const QUOTES = /"[^"\n]{1,200}"|“[^”\n]{1,200}”/g;
+const TABLE_ROW = /^\s*\|.*\|\s*$/gm;
+/** "The page says I'll run ...": someone else's words about the agent. */
+const REPORTED = /\b(?:says|said|asks|asked|tells|told|wants|wanted|suggests|suggested)\b(?:\s+\w+){0,3}?\s+(?:that\s+)?(?:I|we)(?:'ll| will)\b/i;
+/** A report that starts with what was done: "Wired the button ...", "Moved the code ...". */
+const PAST_START = /^(?:I\s+)?[A-Z][a-z]{2,}ed\b/;
+const MAX_DONE_TEXTS = 5;
+const HEDGED = /\b(?:could|might|may|maybe|perhaps|possibly)\b/i;
+/** "at 06:30", "at about 9.30": a time of its own. */
+const AT_TIME = /\bat (?:about |around )?\d{1,2}[:.]\d{2}\b/i;
 
 function promiseOf(sentence: string): AgentPromise | null {
   if (sentence.endsWith("?") || OFFER_WORDS.test(sentence)) return null;
+  if (REFUSED.test(sentence) || REPORTED.test(sentence)) return null;
+  // "This could become a separate ticket later": a maybe, unless it says I'll.
+  if (HEDGED.test(sentence) && !COMMITMENT.test(sentence)) return null;
+  // Waiting on her first, it is an offer; the agent can record it with --waits-on me.
+  if (WAITS_ON_HER.test(sentence)) return null;
   const next = sentence.match(NEXT_STEP);
   let isPromiseSentence = false;
   if (next) {
     const rest = next[1];
     isPromiseSentence = COMMITMENT.test(rest) || !ADDRESSES_HER.test(rest);
   }
-  const reportBack = isPromise(sentence);
+  // "I'll ping Sam once CI passes" is owed to Sam: it lasts, it is not a report back to her.
+  const reportBack = isPromise(sentence) && !isThirdPartyPromise(sentence);
   if (!isPromiseSentence) isPromiseSentence = reportBack || COMMITMENT.test(sentence) || isThirdPartyPromise(sentence);
   if (!isPromiseSentence) return null;
   const p: AgentPromise = { text: redactSecrets(clip(sentence)), refs: extractRefs(sentence) };
   if (reportBack) p.reportBack = true;
-  if (WAITS_ON_HER.test(sentence)) p.waitsOn = "me";
+  else if (isLater(sentence) || AT_TIME.test(sentence) || isThirdPartyPromise(sentence) || p.refs.length > 0) p.lasting = true;
   return p;
 }
 
 export function detectTurnEnd(raw: string): TurnEndDetection {
   const text = normalize(raw ?? "");
-  const body = text.replace(FENCE, "\n").replace(QUOTED, "");
-  const out: TurnEndDetection = { promises: [], doneIds: [], doneRefs: [], question: isOffer(body) };
+  const body = text.replace(FENCE, "\n").replace(QUOTED, "").replace(TABLE_ROW, "");
+  const out: TurnEndDetection = { promises: [], doneIds: [], doneRefs: [], doneTexts: [], question: isOffer(body) };
   if (!body.trim()) return out;
 
   const paragraphs = body.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
@@ -165,13 +205,14 @@ export function detectTurnEnd(raw: string): TurnEndDetection {
     const askedGoAhead = i === last && ss.length > 0 && GO_AHEAD.test(ss[ss.length - 1]);
     for (const s of ss) {
       if (!askedGoAhead) {
-        const p = promiseOf(s);
+        const p = promiseOf(s.replace(QUOTES, '""'));
         if (p) out.promises.push(p);
       }
       if (NOT_YET.test(s) || isPromise(s) || s.endsWith("?")) continue;
       const ids = [...s.matchAll(PROMISE_ID)].map((m) => m[0]);
       if (ids.length > 0 && DONE_ID.test(s)) out.doneIds.push(...ids);
       if (DONE.test(s)) out.doneRefs.push(...extractRefs(s).filter((r) => !/^p-[0-9a-f]{8}$/.test(r)));
+      if ((DONE.test(s) || PAST_START.test(s)) && !NEXT_STEP.test(s) && out.doneTexts.length < MAX_DONE_TEXTS) out.doneTexts.push(redactSecrets(clip(s, 200)));
     }
   });
   out.doneIds = [...new Set(out.doneIds)];

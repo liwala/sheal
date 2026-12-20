@@ -33,6 +33,14 @@ export interface ReplayResult {
 
 type Rec = Record<string, unknown>;
 
+interface FinalMessage {
+  id: string;
+  texts: string[];
+  at: string;
+  uuid: string;
+  ended: boolean;
+}
+
 function blocks(rec: Rec): Rec[] {
   const c = (rec.message as Rec | undefined)?.content;
   return Array.isArray(c) ? (c as Rec[]) : [];
@@ -90,6 +98,19 @@ export async function replayClaudeTranscript(path: string, opts: ReplayOptions =
   let spans: TextSpan[] = [];
   const calls = new Map<string, { name?: string; input?: unknown }>();
   let cwd: string | undefined;
+  // The final message so far: Claude Code writes each block as its own record, sharing the message id.
+  let final = null as FinalMessage | null;
+
+  // The Stop hook fires once, when the turn really ends: at the next turn-starting record, or at the end of the file.
+  const stop = () => {
+    if (!final?.ended) return;
+    const text = final.texts.join("\n");
+    const where = { agent: "claude-code", session: result.sessionId, cwd, at: final.at };
+    const ev = recordStop({ ...where, lastMessage: text, turnSpans: spans });
+    result.events.push(...ev);
+    result.stops.push({ uuid: final.uuid, at: final.at, ids: ev.filter((e): e is AddEvent => e.op === "add").map((e) => e.id) });
+    final = null;
+  };
 
   const rl = createInterface({ input: createReadStream(path, { encoding: "utf-8" }), crlfDelay: Infinity });
   for await (const line of rl) {
@@ -104,7 +125,6 @@ export async function replayClaudeTranscript(path: string, opts: ReplayOptions =
     if (!at || rec.isSidechain === true) continue;
     if (typeof rec.sessionId === "string") result.sessionId = rec.sessionId;
     if (typeof rec.cwd === "string") cwd = rec.cwd;
-    const where = { agent: "claude-code", session: result.sessionId, cwd, at };
 
     if (rec.type === "user") {
       const source = promptSource(rec);
@@ -124,10 +144,11 @@ export async function replayClaudeTranscript(path: string, opts: ReplayOptions =
       }
       const { text } = claudeRecordText(rec);
       const p = classifyClaudeUserRecord(rec);
-      if (!p.spans.some((s) => s.text.trim())) continue;
-      // A new prompt starts a new turn.
+      if (!p.spans.some((x) => x.text.trim())) continue;
+      // A new prompt (hers, a wake-up, a notification) starts a new turn.
+      stop();
       spans = [...p.spans];
-      const ev = recordPrompt({ ...where, prompt: text, source });
+      const ev = recordPrompt({ agent: "claude-code", session: result.sessionId, cwd, at, prompt: text, source });
       result.events.push(...ev);
       const ids = ev.filter((e): e is AddEvent => e.op === "add").map((e) => e.id);
       if (ids.length) result.prompts.push({ uuid: String(rec.uuid ?? at), at, ids });
@@ -136,9 +157,15 @@ export async function replayClaudeTranscript(path: string, opts: ReplayOptions =
 
     const message = rec.message as Rec | undefined;
     if (rec.isApiErrorMessage === true || message?.model === "<synthetic>") continue;
-    const texts: string[] = [];
+    const id = typeof message?.id === "string" ? message.id : String(rec.uuid ?? at);
+    if (final?.id !== id) final = { id, texts: [], at, uuid: String(rec.uuid ?? at), ended: false };
+    final.at = at;
+    final.uuid = String(rec.uuid ?? at);
     for (const b of blocks(rec)) {
-      if (b.type === "text" && typeof b.text === "string") texts.push(b.text);
+      if (b.type === "text" && typeof b.text === "string") {
+        final.texts.push(b.text);
+        spans.push({ origin: "agent", kind: "reply", text: b.text });
+      }
       if (b.type === "tool_use") {
         if (typeof b.id === "string") calls.set(b.id, { name: String(b.name ?? ""), input: b.input });
         const input = toolInputText(b.input);
@@ -147,14 +174,10 @@ export async function replayClaudeTranscript(path: string, opts: ReplayOptions =
         if (opts.agentCommands && b.name === "Bash" && typeof command === "string") result.events.push(...agentCommand(command, at, cwd));
       }
     }
-    const text = texts.join("\n");
-    if (text) spans.push({ origin: "agent", kind: "reply", text });
-    const stop = message?.stop_reason;
-    if (stop === "end_turn" || stop === "stop_sequence") {
-      const ev = recordStop({ ...where, lastMessage: text, turnSpans: spans });
-      result.events.push(...ev);
-      result.stops.push({ uuid: String(rec.uuid ?? at), at, ids: ev.filter((e): e is AddEvent => e.op === "add").map((e) => e.id) });
-    }
+    const reason = message?.stop_reason;
+    final.ended = reason === "end_turn" || reason === "stop_sequence";
+    if (blocks(rec).some((b) => b.type === "tool_use")) final = { ...final, texts: [], ended: false };
   }
+  stop();
   return result;
 }

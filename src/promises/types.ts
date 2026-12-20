@@ -32,7 +32,9 @@ export interface AddEvent extends BaseEvent {
   refs?: string[];
   /** "I'll report back when ...": kept by the next end of a turn in the session. */
   reportBack?: boolean;
-  /** The next move is hers ("I'll post it once you've looked"). */
+  /** For later, to someone else or about a reference: it outlives the next turn. */
+  lasting?: boolean;
+  /** The next move is hers (recorded by hand with --waits-on me). */
   waitsOn?: "me";
   /** Untrusted commands or links withheld from the text. */
   withheld?: number;
@@ -53,6 +55,8 @@ export interface TurnEvent extends BaseEvent {
   /** References the final message reports done ("merged #57"). */
   doneRefs?: string[];
   head?: string;
+  /** Sentences of the final message that report work done. */
+  doneTexts?: string[];
   /** The final message ended on a question or an offer. */
   question?: boolean;
   /** Agent promises not recorded because they copied untrusted text. */
@@ -91,6 +95,7 @@ export interface PromiseItem {
   head?: string;
   refs: string[];
   reportBack?: boolean;
+  lasting?: boolean;
   waitsOn?: "me";
   withheld?: number;
   via: "hook" | "cli";
