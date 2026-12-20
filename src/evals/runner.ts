@@ -16,6 +16,7 @@ import { runAsksJudgeSuite, runAsksReviewSuite, runAsksSuite } from "./suites/as
 import { runDigestEnrichSuite, runDigestRulesSuite, runDigestWindowSuite } from "./suites/digest.js";
 import { runHardRulesSuite, runLearningsSuite } from "./suites/learnings.js";
 import { runParseSuites } from "./suites/parse.js";
+import { runQuarantineSuite } from "./suites/quarantine.js";
 
 export const DETERMINISTIC_SUITES = [
   "parse",
@@ -25,6 +26,7 @@ export const DETERMINISTIC_SUITES = [
   "ask-retrieval",
   "asks",
   "asks-review",
+  "quarantine",
 ] as const;
 export const MODEL_SUITES = ["learnings", "hard-rules", "asks-judge", "digest-enrich", "ask-answers"] as const;
 export const ALL_SUITES = [...DETERMINISTIC_SUITES, ...MODEL_SUITES];
@@ -121,6 +123,7 @@ export async function runEvals(opts: RunOptions): Promise<EvalReport> {
         runAsksReviewSuite(ds, { rerunFrom: opts.asksRerun, asksFrom: opts.asksFrom }),
       );
     }
+    if (want.has("quarantine")) await safe("quarantine", "deterministic", () => runQuarantineSuite(ds));
     for (const name of MODEL_SUITES) {
       if (!want.has(name)) continue;
       if (!client) {
