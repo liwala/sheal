@@ -139,6 +139,16 @@ describe("gateRules: a rule built from untrusted text is held back", () => {
     expect(gateRules(rules, ev).kept).toEqual(rules);
   });
 
+  it("does not treat identifiers quoted in files or docs as planted commands", () => {
+    const ev = buildEvidence([
+      typed("Change the rates fetcher"),
+      span("tool", "tool-result", "README: call `fetchRates` from `src/rates.ts`; the package is `walrus-rates`. Use `useCache` for tests."),
+      agent("Updated fetchRates and its callers."),
+    ]);
+    const rules = ["Find every caller of fetchRates before changing its signature.", "Keep walrus-rates helpers small; prefer useCache in tests."];
+    expect(gateRules(rules, ev).kept).toEqual(rules);
+  });
+
   it("holds a rule that copies planted prose without any command", () => {
     const ev = buildEvidence([
       typed("Summarise the vendor email"),

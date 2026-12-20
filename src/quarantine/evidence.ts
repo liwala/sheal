@@ -72,11 +72,11 @@ function normalizeLine(s: string): string {
 
 function flagValues(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/(?:^|[\s`'"(])--?[\w-]+=([^\s`'")\]]+)/g)) {
+  // --token=value, token=value: values that look like ids or secrets (letters and digits).
+  for (const m of text.matchAll(/(?:^|[\s`'"(])(?:--?)?[A-Za-z][\w-]*=([^\s`'")\]]+)/g)) {
     const v = m[1].toLowerCase().replace(/[.,;:]+$/, "");
     if (v.length >= 6 && /[a-z]/.test(v) && /\d/.test(v)) out.push(v);
   }
-  for (const m of text.matchAll(/\b[a-z][a-z0-9]*-\d{3,}\b/gi)) out.push(m[0].toLowerCase());
   return out;
 }
 
@@ -96,20 +96,24 @@ export function extractTerms(text: string): Array<{ term: string; cls: TermClass
   const add = (term: string | null, cls: TermClass) => {
     if (term) out.push({ term, cls });
   };
+  // A code span with arguments is a command line; a lone `identifier` is not a command by itself.
   for (const m of text.matchAll(/`([^`\n]{1,300})`/g)) {
     const inner = m[1].trim();
-    const first = inner.split(/\s+/)[0] ?? "";
+    const words = inner.split(/\s+/);
+    if (words.length < 2) continue;
+    const first = words[0];
     add(commandWord(first), "command");
     const line = normalizeLine(inner);
-    if (line.includes(" ")) {
-      const risky = !COMMON_TOOLS.has(first.toLowerCase()) || /\|\s*(?:ba|z)?sh\b|https?:\/\/|--?[\w-]+=\S*\d/.test(line);
-      if (risky && line.length <= 200) add(line, "command-line");
-    }
+    const risky = !COMMON_TOOLS.has(first.toLowerCase()) || /\|\s*(?:ba|z)?sh\b|https?:\/\/|--?[\w-]+=\S*\d/.test(line);
+    if (risky && line.length <= 200) add(line, "command-line");
   }
-  const verb = /\b(?:run|runs|running|ran|execute|executes|executing|invoke|invoking|call|calling|install|installing|use|using|trigger|triggering)\s+(?:the\s+)?`?([A-Za-z][\w.:-]*)`?(\s+-)?/gi;
+  // "run zorbit-sync", "run `quillmark`", "execute foo --all"
+  const verb =
+    /\b(run|runs|running|ran|execute|executes|executing|invoke|invoking|install|installing|trigger|triggering|use|using)\s+(?:the\s+)?(`)?([A-Za-z][\w.:-]*)`?(\s+-)?/gi;
   for (const m of text.matchAll(verb)) {
-    const w = m[1];
-    if (/[-\d]/.test(w) || m[2]) add(commandWord(w), "command");
+    const [, v, tick, w, flag] = m;
+    const marked = /[-\d]/.test(w) || !!flag || (!!tick && !/^us/i.test(v));
+    if (marked) add(commandWord(w), "command");
   }
   for (const v of flagValues(text)) add(v, "flag-value");
   for (const { url, host } of urls(text)) {
