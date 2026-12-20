@@ -27,33 +27,54 @@ export interface LoadResult {
   agentScans: AgentScanStatus[];
 }
 
-/**
- * Parse a --since value into a Date.
- * Supports: "7 days", "1 week", "2 weeks", "1 month", "30 days", or ISO date strings.
- */
-export function parseSince(since: string): Date {
-  const now = new Date();
+const UNIT_ALIASES: Record<string, "hour" | "day" | "week" | "month"> = {
+  h: "hour", hr: "hour", hrs: "hour", hour: "hour", hours: "hour",
+  d: "day", day: "day", days: "day",
+  w: "week", wk: "week", week: "week", weeks: "week",
+  mo: "month", month: "month", months: "month",
+};
 
-  // Try relative format: "N day(s)|week(s)|month(s)"
-  const match = since.match(/^(\d+)\s*(day|week|month)s?$/i);
+/**
+ * Parse a time window start strictly. Returns null when the value is not understood.
+ * Supports: "7d", "24h", "2w", "1mo", "7 days", "1 week", "1 month", or a date ("2026-01-15").
+ */
+export function parseWindow(value: string, now: Date = new Date()): Date | null {
+  const v = value.trim();
+  const match = v.match(/^(\d+)\s*([a-z]+)$/i);
   if (match) {
     const n = parseInt(match[1], 10);
-    const unit = match[2].toLowerCase();
-    if (unit === "day") {
-      now.setDate(now.getDate() - n);
-    } else if (unit === "week") {
-      now.setDate(now.getDate() - n * 7);
-    } else if (unit === "month") {
-      now.setMonth(now.getMonth() - n);
-    }
-    return now;
+    const unit = UNIT_ALIASES[match[2].toLowerCase()];
+    if (!unit) return null;
+    const d = new Date(now.getTime());
+    if (unit === "hour") d.setTime(d.getTime() - n * 3_600_000);
+    else if (unit === "day") d.setDate(d.getDate() - n);
+    else if (unit === "week") d.setDate(d.getDate() - n * 7);
+    else d.setMonth(d.getMonth() - n);
+    return d;
   }
 
-  // Try ISO date
-  const parsed = new Date(since);
-  if (!isNaN(parsed.getTime())) return parsed;
+  // A date or timestamp. Require a leading year so "7" or "soon" are not guessed at.
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) {
+    const parsed = new Date(v);
+    if (!isNaN(parsed.getTime())) return parsed;
+  }
+  return null;
+}
+
+/**
+ * Parse a --since value into a Date.
+ * Supports everything parseWindow does; unrecognized input falls back to 7 days ago.
+ */
+export function parseSince(since: string): Date {
+  const parsed = parseWindow(since);
+  if (parsed) return parsed;
+
+  // Any other date string Date understands
+  const loose = new Date(since);
+  if (!isNaN(loose.getTime())) return loose;
 
   // Default to 7 days ago
+  const now = new Date();
   now.setDate(now.getDate() - 7);
   return now;
 }

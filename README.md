@@ -68,6 +68,9 @@ sheal cost
 # Get a categorized digest of what you worked on
 sheal digest --since "7 days"
 
+# Everything you asked your agents this week, and what is still open
+sheal asks --since 7d
+
 # Ask a question across all your sessions
 sheal ask "what went wrong with beads?" --agent claude
 
@@ -310,6 +313,43 @@ sheal digest -f markdown -o report.md  # Export as markdown
 ```
 
 The `--enrich` flag uses Haiku to smart-categorize prompts that rule-based matching missed. The `--compare` flag finds the previous digest for the same scope and shows what changed.
+
+### `sheal asks`
+
+Every ask in your agent sessions over a time window: who asked it, and whether it got finished. Loose ends come first, so you can hand them to an agent.
+
+```bash
+sheal asks                          # Last 7 days, markdown, loose ends first
+sheal asks --since 2w               # Two weeks (also 24h, "7 days", or a date like 2026-01-15)
+sheal asks -p myproject -f json     # One project, JSON for scripts
+sheal asks --me sam                 # Label your own asks "sam" instead of "me"
+sheal asks --automation             # Also list task notifications
+sheal asks --judge                  # Haiku judges each status (through the claude CLI)
+```
+
+The window is by message time, not session start, so a session that has been running for a month still shows this week's asks.
+
+Who asked:
+
+- `me` (or your `--me` label): text you typed, slash commands you ran, and pasted text in your own voice, such as dictation.
+- `forwarded`: a message that is only text from elsewhere (a chat export, an email, command output), or comments other people left on your pages. A request inside it is not yours.
+- `agent`: a subagent brief, or a coordinator message from one agent to another, linked to the parent session.
+- `automation`: task notifications and other background events. Hidden unless you pass `--automation`.
+
+Tool results, skill and system text, compaction summaries and local command output are not asks.
+
+Status:
+
+- `waiting`: the agent ended on a question or an offer ("want me to...?", "confirm:", "say go", "tell me when") and no answer followed.
+- `open`: the session ended mid-work or is still running, or the agent said it would follow up and had not yet.
+- `dropped`: you said never mind or changed course, or interrupted it and never resumed.
+- `done`: a completion report followed.
+
+Short replies such as "yes" or "go on" fold into the ask they answer. The evidence shown is the last assistant text before your next ask. The status rules are heuristics; `--judge` sends each ask, its last reply and your next message to Haiku through `claude -p --no-session-persistence`, so judging leaves no new sessions behind to show up in the next scan.
+
+Obvious secrets (token prefixes such as `ghp_`, `xoxb-`, `hf_` and `sk-`, long hex and base64 runs, `TOKEN=` style assignments) are masked in the output and before anything is sent to Haiku. This is best effort, so review the output before sharing it.
+
+Sources: Claude Code (`~/.claude/projects`, including subagent transcripts) and Codex (`~/.codex/sessions`).
 
 ### `sheal cost`
 

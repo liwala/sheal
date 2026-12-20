@@ -14,6 +14,7 @@ import { runBrowse } from "./commands/browse.js";
 import { runAgents } from "./commands/agents.js";
 import { runInit } from "./commands/init.js";
 import { runDigest } from "./commands/digest.js";
+import { runAsks } from "./commands/asks.js";
 import { runCost } from "./commands/cost.js";
 import { runExport } from "./commands/export.js";
 import { runGraph } from "./commands/graph.js";
@@ -77,6 +78,8 @@ Digest & Cost
   sheal digest                    Categorized digest of prompts (last 7 days)
   sheal digest --enrich           LLM-powered categorization
   sheal digest --compare          Diff against previous digest
+  sheal asks                      Every ask of the last 7 days and whether it got done
+  sheal asks --since 2w --judge   Same over two weeks, with Haiku judging each status
   sheal cost                      Token cost dashboard
   sheal cost --plan "Max 5x"     Compare against subscription plan
   sheal weekly                    Full weekly report (digest + cost)
@@ -327,6 +330,28 @@ program
       topN: parseInt(opts.top, 10),
       compare: opts.compare,
       enrich: opts.enrich,
+    });
+  });
+
+program
+  .command("asks")
+  .description("List every ask in agent sessions (who asked, and whether it got done), loose ends first")
+  .option("--since <window>", "Start of the window, by message time: 7d, 24h, 2w, '7 days' or a date", "7d")
+  .option("--until <date>", "End of the window (defaults to now)")
+  .option("-p, --project <name>", "Only projects whose name or path contains this")
+  .option("-f, --format <format>", "Output format: markdown | json", "markdown")
+  .option("--automation", "Also list task notifications and other automation", false)
+  .option("--me <name>", "Label for your own asks", "me")
+  .option("--judge", "Ask Haiku (through the claude CLI) to judge each status; heuristics stay as fallback", false)
+  .action(async (opts) => {
+    await runAsks({
+      since: opts.since,
+      until: opts.until,
+      project: opts.project,
+      format: opts.format,
+      automation: opts.automation,
+      me: opts.me,
+      judge: opts.judge,
     });
   });
 
