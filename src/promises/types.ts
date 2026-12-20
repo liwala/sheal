@@ -69,7 +69,8 @@ export interface DropTurnEvent extends BaseEvent {
 export interface CloseEvent extends BaseEvent {
   op: "done" | "drop" | "supersede";
   id: string;
-  by?: PromiseBy;
+  /** commit: found by `sheal promise list` in the git log. */
+  by?: PromiseBy | "commit";
   evidence?: string;
   note?: string;
   supersededBy?: string;

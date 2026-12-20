@@ -15,6 +15,7 @@ import { runAgents } from "./commands/agents.js";
 import { runInit } from "./commands/init.js";
 import { runDigest } from "./commands/digest.js";
 import { runAsks, runAsksDismiss } from "./commands/asks.js";
+import { runPromiseAdd, runPromiseClose, runPromiseHook, runPromiseHooks, runPromiseList } from "./commands/promise.js";
 import { runCost } from "./commands/cost.js";
 import { runExport } from "./commands/export.js";
 import { runGraph } from "./commands/graph.js";
@@ -82,6 +83,8 @@ Digest & Cost
   sheal asks                      Top 10 loose ends of the last 7 days: promises, commitments, decisions
   sheal asks --all --since 2w     Every loose end and every ask of two weeks, by status
   sheal asks dismiss <id>         Settle a loose end for good
+  sheal promise list              Promises recorded when they were made, still open
+  sheal promise done <id>         Close one (--evidence <commit|file|link>)
   sheal cost                      Token cost dashboard
   sheal cost --plan "Max 5x"     Compare against subscription plan
   sheal weekly                    Full weekly report (digest + cost)
@@ -379,6 +382,71 @@ asksCommand
   .option("--note <text>", "A short note to keep with it")
   .action((id: string, opts) => {
     runAsksDismiss({ id, label: opts.label, note: opts.note });
+  });
+
+const promiseCommand = program
+  .command("promise")
+  .description("Promises recorded when they are made (hooks or by hand): list, add, done, drop, supersede");
+
+promiseCommand
+  .command("list")
+  .description("Open promises, oldest first (--all for closed ones too)")
+  .option("--all", "Also list closed promises, with what closed them", false)
+  .option("-p, --project <name>", "Only promises whose repo or folder contains this")
+  .option("-f, --format <format>", "Output format: markdown | json", "markdown")
+  .option("--no-git", "Skip looking for commits that name a promise id")
+  .action((opts) => {
+    runPromiseList({ all: opts.all, project: opts.project, format: opts.format, git: opts.git });
+  });
+
+promiseCommand
+  .command("add <text...>")
+  .description("Record a promise by hand (for you, or for an agent that defers work)")
+  .option("--by <who>", "Who made it: me | agent", "me")
+  .option("--waits-on <who>", "The next move is yours: me")
+  .action((text: string[], opts) => {
+    runPromiseAdd({ text: text.join(" "), by: opts.by, waitsOn: opts.waitsOn });
+  });
+
+promiseCommand
+  .command("done <id>")
+  .description("Close a promise that was kept (an id prefix of 4 or more characters is enough)")
+  .option("--evidence <text>", "What shows it: a commit, a file, a link")
+  .option("--as <who>", "Who closes it: me | agent", "me")
+  .action((id: string, opts) => {
+    runPromiseClose("done", id, { evidence: opts.evidence, as: opts.as });
+  });
+
+promiseCommand
+  .command("drop <id>")
+  .description("Drop a promise that no longer applies")
+  .option("--note <text>", "Why")
+  .option("--as <who>", "Who drops it: me | agent", "me")
+  .action((id: string, opts) => {
+    runPromiseClose("drop", id, { note: opts.note, as: opts.as });
+  });
+
+promiseCommand
+  .command("supersede <id>")
+  .description("Replace a promise with another one")
+  .requiredOption("--by <id>", "The promise that replaces it")
+  .option("--note <text>", "Why")
+  .action((id: string, opts) => {
+    runPromiseClose("supersede", id, { by: opts.by, note: opts.note });
+  });
+
+promiseCommand
+  .command("hook <agent> <event> [payload...]")
+  .description("Run a promise hook by hand (agents: claude, codex, gemini; events: prompt, stop, notify). Hooks should call sheal-promise-hook instead")
+  .action(async (agent: string, event: string, payload: string[]) => {
+    await runPromiseHook(agent, event, payload ?? []);
+  });
+
+promiseCommand
+  .command("hooks <agent>")
+  .description("Print the settings that install the promise hooks for claude, codex or gemini (installs nothing)")
+  .action((agent: string) => {
+    runPromiseHooks(agent);
   });
 
 program

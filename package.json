@@ -35,7 +35,8 @@
     "@liwala/agent-sessions"
   ],
   "bin": {
-    "sheal": "./dist/index.js"
+    "sheal": "./dist/index.js",
+    "sheal-promise-hook": "./dist/promises/hook-main.js"
   },
   "scripts": {
     "dev": "tsx src/index.ts",
