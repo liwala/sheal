@@ -231,7 +231,8 @@ function checkGit(ask: Ask, art: Artifacts, exec: Exec, cache: WorldCache): Worl
   const target = art.askFiles[0] ?? refs[0];
   if (!top) return { kind: "git", target, result: "skipped", evidence: "not a git repo here" };
   const names = art.askFiles.map((f) => basename(f).toLowerCase());
-  const commits = gitLog(top, ask.timestamp.slice(0, 10), exec, cache).filter((c) => after(c.date, ask.timestamp));
+  // The day as a full timestamp: git reads a bare date as that day at the current time of day.
+  const commits = gitLog(top, `${ask.timestamp.slice(0, 10)}T00:00:00Z`, exec, cache).filter((c) => after(c.date, ask.timestamp));
   for (const c of commits) {
     const touched = c.files.find((f) => names.includes(basename(f).toLowerCase()));
     const named = refs.find((r) => new RegExp(`(^|[^\\w])${r.replace(/[#-]/g, "\\$&")}\\b`).test(c.subject));
