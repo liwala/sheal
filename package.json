@@ -39,6 +39,7 @@
   },
   "scripts": {
     "dev": "tsx src/index.ts",
+    "eval": "tsx src/index.ts eval",
     "build": "npm run build --workspaces --if-present && tsc",
     "lint": "eslint .",
     "format": "prettier --write .",
