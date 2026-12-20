@@ -6,6 +6,8 @@
  * from Entire.io's Go data model and stays compatible with it.
  */
 
+import type { Origin, TextSpan } from "./provenance.js";
+
 export type AgentType = "Claude Code" | "Cursor" | "Gemini CLI" | "OpenCode" | "Copilot CLI" | string;
 
 export type EntryType = "user" | "assistant" | "tool" | "system";
@@ -24,6 +26,15 @@ export interface SessionEntry {
   toolInput?: unknown;
   toolOutput?: unknown;
   filesAffected?: string[];
+
+  /**
+   * Who wrote the entry as a whole (see provenance.ts). User-role messages
+   * that the agent tool injected (system reminders, task notifications,
+   * compaction summaries, interrupts) have type "system" and origin "system".
+   */
+  origin?: Origin;
+  /** The entry's text split by who wrote each part, in order. */
+  spans?: TextSpan[];
 }
 
 /**

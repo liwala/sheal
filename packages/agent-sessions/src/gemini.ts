@@ -22,6 +22,7 @@ import { join, basename } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import type { CheckpointInfo } from "./types.js";
+import { classifyUserText, toolResultProvenance, type Origin, type TextSpan } from "./provenance.js";
 
 export interface GeminiSessionReaderOptions {
   /**
@@ -68,6 +69,9 @@ export interface GeminiTranscriptEntry {
   toolOutput?: string;
   timestamp?: string;
   tokens?: { input: number; output: number };
+  /** Who wrote it (see provenance.ts). */
+  origin?: Origin;
+  spans?: TextSpan[];
 }
 
 export function hasGeminiSessions(options: GeminiSessionReaderOptions = {}): boolean {
@@ -370,10 +374,13 @@ function parseGeminiMessages(messages: any[]): GeminiTranscriptEntry[] {
     if (msg.type === "user") {
       const text = extractUserText(msg);
       if (text.trim()) {
+        const p = classifyUserText(text);
         entries.push({
           role: "user",
           content: text,
           timestamp: msg.timestamp,
+          origin: p.origin,
+          spans: p.spans,
         });
       }
     } else if (msg.type === "gemini") {
@@ -381,6 +388,7 @@ function parseGeminiMessages(messages: any[]): GeminiTranscriptEntry[] {
       if (Array.isArray(msg.toolCalls)) {
         for (const tc of msg.toolCalls) {
           const output = tc.result?.[0]?.functionResponse?.response?.output;
+          const prov = toolResultProvenance(tc.name || tc.displayName, tc.args);
           entries.push({
             role: "tool",
             content: "",
@@ -388,6 +396,8 @@ function parseGeminiMessages(messages: any[]): GeminiTranscriptEntry[] {
             toolInput: typeof tc.args === "object" ? JSON.stringify(tc.args).slice(0, 200) : String(tc.args || "").slice(0, 200),
             toolOutput: typeof output === "string" ? output.slice(0, 500) : undefined,
             timestamp: tc.timestamp || msg.timestamp,
+            origin: prov.origin,
+            spans: typeof output === "string" && output ? [{ ...prov, text: output.slice(0, 500) }] : [],
           });
         }
       }
@@ -399,6 +409,8 @@ function parseGeminiMessages(messages: any[]): GeminiTranscriptEntry[] {
           content: msg.content,
           timestamp: msg.timestamp,
           tokens: msg.tokens ? { input: msg.tokens.input, output: msg.tokens.output } : undefined,
+          origin: "agent",
+          spans: [{ origin: "agent", kind: "reply", text: msg.content }],
         });
       }
     }

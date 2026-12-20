@@ -11,9 +11,28 @@
  */
 
 import type { AgentType, SessionEntry, EntryType } from "./types.js";
+import {
+  classifyClaudeUserRecord,
+  classifyUserText,
+  toolInputText,
+  toolResultProvenance,
+  type MessageProvenance,
+  type TextSpan,
+} from "./provenance.js";
+
+/** Tool calls seen so far, by id, so each result can be traced to the tool that produced it. */
+interface ParseContext {
+  tools: Map<string, { name: string; input: unknown }>;
+}
 
 /**
  * Parse a JSONL transcript into normalized session entries.
+ *
+ * Every entry carries its provenance (origin and spans): what the person
+ * typed, what the agent wrote, and what came from tools, web pages, pasted
+ * text or the agent tool itself. User-role messages that were injected
+ * (system reminders, task notifications, compaction summaries, interrupts)
+ * come back as type "system".
  */
 export function parseTranscript(
   content: string,
@@ -21,11 +40,12 @@ export function parseTranscript(
 ): SessionEntry[] {
   const lines = content.trim().split("\n").filter(Boolean);
   const entries: SessionEntry[] = [];
+  const ctx: ParseContext = { tools: new Map() };
 
   for (const line of lines) {
     try {
       const raw = JSON.parse(line);
-      const result = normalizeEntry(raw, agent);
+      const result = normalizeEntry(raw, ctx, agent);
       if (result) {
         if (Array.isArray(result)) {
           entries.push(...result);
@@ -46,16 +66,17 @@ export function parseTranscript(
  */
 function normalizeEntry(
   raw: Record<string, unknown>,
+  ctx: ParseContext,
   agent?: AgentType,
 ): SessionEntry | SessionEntry[] | null {
   // Claude Code envelope format (real transcripts): { type, message, uuid, timestamp }
   if (detectClaudeEnvelopeFormat(raw)) {
-    return normalizeClaudeEnvelopeEntry(raw);
+    return normalizeClaudeEnvelopeEntry(raw, ctx);
   }
 
   // Raw Anthropic API format (test fixtures, older transcripts): { role, content }
   if (agent === "Claude Code" || detectClaudeRawFormat(raw)) {
-    return normalizeClaudeRawEntry(raw);
+    return normalizeClaudeRawEntry(raw, ctx);
   }
 
   // Gemini CLI format
@@ -65,6 +86,59 @@ function normalizeEntry(
 
   // Generic / OpenAI-compatible format (OpenCode, Copilot CLI)
   return normalizeGenericEntry(raw);
+}
+
+/** A user-role message, typed "system" when the agent tool injected it. */
+function userEntry(base: { uuid: string; timestamp?: string; content: string }, p: MessageProvenance): SessionEntry {
+  return { ...base, type: p.origin === "system" ? "system" : "user", origin: p.origin, spans: p.spans };
+}
+
+function agentText(base: { uuid: string; timestamp?: string; content: string }, type: EntryType): SessionEntry {
+  return { ...base, type, origin: "agent", spans: base.content ? [{ origin: "agent", kind: "reply", text: base.content }] : [] };
+}
+
+function toolCallEntry(
+  ctx: ParseContext,
+  block: Record<string, unknown>,
+  fallbackUuid: string,
+  timestamp?: string,
+): SessionEntry {
+  const name = block.name as string;
+  const input = block.input;
+  if (typeof block.id === "string") ctx.tools.set(block.id, { name, input });
+  const text = toolInputText(input);
+  return {
+    uuid: (block.id as string) ?? fallbackUuid,
+    type: "tool",
+    timestamp,
+    content: `Tool: ${name}`,
+    toolName: name,
+    toolInput: input,
+    filesAffected: extractFilesFromToolInput(name, input as Record<string, unknown>),
+    origin: "agent",
+    spans: text ? [{ origin: "agent", kind: "tool-call", text }] : [],
+  };
+}
+
+function toolResultEntry(
+  ctx: ParseContext,
+  block: Record<string, unknown>,
+  fallbackUuid: string,
+  timestamp?: string,
+): SessionEntry {
+  const content = typeof block.content === "string" ? block.content : JSON.stringify(block.content);
+  const call = typeof block.tool_use_id === "string" ? ctx.tools.get(block.tool_use_id) : undefined;
+  const p = toolResultProvenance(call?.name, call?.input);
+  const spans: TextSpan[] = content ? [{ ...p, text: content }] : [];
+  return {
+    uuid: (block.tool_use_id as string) ?? fallbackUuid,
+    type: "tool",
+    timestamp,
+    content,
+    toolOutput: block.content,
+    origin: p.origin,
+    spans,
+  };
 }
 
 /**
@@ -121,7 +195,7 @@ function detectGeminiFormat(raw: Record<string, unknown>): boolean {
  * - "queue-operation": queue ops — skip these
  * - "last-prompt": session end marker — skip
  */
-function normalizeClaudeEnvelopeEntry(raw: Record<string, unknown>): SessionEntry | SessionEntry[] | null {
+function normalizeClaudeEnvelopeEntry(raw: Record<string, unknown>, ctx: ParseContext): SessionEntry | SessionEntry[] | null {
   const type = raw.type as string;
   const uuid = (raw.uuid as string) ?? "";
   const timestamp = raw.timestamp as string | undefined;
@@ -139,12 +213,9 @@ function normalizeClaudeEnvelopeEntry(raw: Record<string, unknown>): SessionEntr
 
   // Simple text content (common for user messages)
   if (typeof content === "string") {
-    return {
-      uuid,
-      type: mapRole(type),
-      timestamp,
-      content,
-    };
+    const base = { uuid, timestamp, content };
+    if (mapRole(type) === "user") return userEntry(base, classifyClaudeUserRecord(raw));
+    return agentText(base, mapRole(type));
   }
 
   // Content block array (common for assistant messages)
@@ -159,53 +230,26 @@ function normalizeClaudeEnvelopeEntry(raw: Record<string, unknown>): SessionEntr
 
     // Return all tool_use blocks as separate entries
     if (toolBlocks.length > 0) {
-      const toolEntries: SessionEntry[] = toolBlocks.map((tb) => ({
-        uuid: (tb.id as string) ?? uuid,
-        type: "tool" as const,
-        timestamp,
-        content: `Tool: ${tb.name}`,
-        toolName: tb.name as string,
-        toolInput: tb.input,
-        filesAffected: extractFilesFromToolInput(
-          tb.name as string,
-          tb.input as Record<string, unknown>,
-        ),
-      }));
+      const toolEntries: SessionEntry[] = toolBlocks.map((tb) => toolCallEntry(ctx, tb, uuid, timestamp));
       // Also include any text blocks (assistant reasoning before tool calls)
       if (textBlocks.length > 0) {
-        toolEntries.unshift({
-          uuid,
-          type: mapRole(role || type),
-          timestamp,
-          content: textBlocks.map((b) => b.text).join("\n"),
-        });
+        toolEntries.unshift(
+          agentText({ uuid, timestamp, content: textBlocks.map((b) => b.text).join("\n") }, mapRole(role || type)),
+        );
       }
       return toolEntries.length === 1 ? toolEntries[0] : toolEntries;
     }
 
     // Tool results
     if (resultBlocks.length > 0) {
-      const rb = resultBlocks[0];
-      const resultContent = typeof rb.content === "string"
-        ? rb.content
-        : JSON.stringify(rb.content);
-      return {
-        uuid: (rb.tool_use_id as string) ?? uuid,
-        type: "tool",
-        timestamp,
-        content: resultContent,
-        toolOutput: rb.content,
-      };
+      return toolResultEntry(ctx, resultBlocks[0], uuid, timestamp);
     }
 
     // Text blocks
     if (textBlocks.length > 0) {
-      return {
-        uuid,
-        type: mapRole(role || type),
-        timestamp,
-        content: textBlocks.map((b) => b.text).join("\n"),
-      };
+      const base = { uuid, timestamp, content: textBlocks.map((b) => b.text).join("\n") };
+      if (mapRole(role || type) === "user") return userEntry(base, classifyClaudeUserRecord(raw));
+      return agentText(base, mapRole(role || type));
     }
 
     // Thinking blocks only — skip (contains signature data, not useful)
@@ -219,17 +263,15 @@ function normalizeClaudeEnvelopeEntry(raw: Record<string, unknown>): SessionEntr
 /**
  * Normalize a raw Anthropic API message (legacy/test format).
  */
-function normalizeClaudeRawEntry(raw: Record<string, unknown>): SessionEntry | null {
+function normalizeClaudeRawEntry(raw: Record<string, unknown>, ctx: ParseContext): SessionEntry | null {
   const role = raw.role as string;
   const uuid = (raw.id as string) ?? (raw.uuid as string) ?? "";
+  const textEntry = (content: string): SessionEntry =>
+    mapRole(role) === "user" ? userEntry({ uuid, content }, classifyUserText(content)) : agentText({ uuid, content }, mapRole(role));
 
   // Simple text content
   if (typeof raw.content === "string") {
-    return {
-      uuid,
-      type: mapRole(role),
-      content: raw.content,
-    };
+    return textEntry(raw.content);
   }
 
   // Content block array
@@ -238,39 +280,19 @@ function normalizeClaudeRawEntry(raw: Record<string, unknown>): SessionEntry | n
 
     const toolBlock = blocks.find((b) => b.type === "tool_use");
     if (toolBlock) {
-      return {
-        uuid: (toolBlock.id as string) ?? uuid,
-        type: "tool",
-        content: `Tool: ${toolBlock.name}`,
-        toolName: toolBlock.name as string,
-        toolInput: toolBlock.input,
-        filesAffected: extractFilesFromToolInput(
-          toolBlock.name as string,
-          toolBlock.input as Record<string, unknown>,
-        ),
-      };
+      const { timestamp: _t, ...entry } = toolCallEntry(ctx, toolBlock, uuid);
+      return entry;
     }
 
     const resultBlock = blocks.find((b) => b.type === "tool_result");
     if (resultBlock) {
-      const content = typeof resultBlock.content === "string"
-        ? resultBlock.content
-        : JSON.stringify(resultBlock.content);
-      return {
-        uuid: (resultBlock.tool_use_id as string) ?? uuid,
-        type: "tool",
-        content,
-        toolOutput: resultBlock.content,
-      };
+      const { timestamp: _t, ...entry } = toolResultEntry(ctx, resultBlock, uuid);
+      return entry;
     }
 
     const textBlocks = blocks.filter((b) => b.type === "text");
     if (textBlocks.length > 0) {
-      return {
-        uuid,
-        type: mapRole(role),
-        content: textBlocks.map((b) => b.text).join("\n"),
-      };
+      return textEntry(textBlocks.map((b) => b.text).join("\n"));
     }
   }
 
@@ -288,22 +310,23 @@ function normalizeGeminiEntry(raw: Record<string, unknown>): SessionEntry | null
 
   const textParts = parts.filter((p) => typeof p.text === "string");
   if (textParts.length > 0) {
-    return {
-      uuid: (raw.id as string) ?? "",
-      type: role === "model" ? "assistant" : mapRole(role),
-      content: textParts.map((p) => p.text).join("\n"),
-    };
+    const base = { uuid: (raw.id as string) ?? "", content: textParts.map((p) => p.text).join("\n") };
+    const type = role === "model" ? "assistant" : mapRole(role);
+    return type === "user" ? userEntry(base, classifyUserText(base.content)) : agentText(base, type);
   }
 
   const fnCall = parts.find((p) => p.functionCall != null);
   if (fnCall) {
     const fc = fnCall.functionCall as Record<string, unknown>;
+    const text = toolInputText(fc.args);
     return {
       uuid: (raw.id as string) ?? "",
       type: "tool",
       content: `Tool: ${fc.name}`,
       toolName: fc.name as string,
       toolInput: fc.args,
+      origin: "agent",
+      spans: text ? [{ origin: "agent", kind: "tool-call", text }] : [],
     };
   }
 
@@ -319,11 +342,17 @@ function normalizeGenericEntry(raw: Record<string, unknown>): SessionEntry | nul
 
   if (!role || content === undefined) return null;
 
-  return {
-    uuid: (raw.id as string) ?? "",
-    type: mapRole(role),
-    content: typeof content === "string" ? content : JSON.stringify(content),
-  };
+  const base = { uuid: (raw.id as string) ?? "", content: typeof content === "string" ? content : JSON.stringify(content) };
+  const type = mapRole(role);
+  if (type === "user") return userEntry(base, classifyUserText(base.content));
+  if (type === "tool") {
+    const p = toolResultProvenance(undefined, undefined);
+    return { ...base, type, origin: p.origin, spans: base.content ? [{ ...p, text: base.content }] : [] };
+  }
+  if (type === "system") {
+    return { ...base, type, origin: "system", spans: base.content ? [{ origin: "system", kind: "injected-context", text: base.content }] : [] };
+  }
+  return agentText(base, type);
 }
 
 /**

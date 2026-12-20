@@ -63,6 +63,28 @@ export type {
 // Transcript normalization
 export { parseTranscript } from "./transcript.js";
 
+// Provenance: who wrote each piece of text (the person, the agent, a tool, a web page, pasted text, automation)
+export {
+  addressesAI,
+  classifyClaudeUserRecord,
+  classifyCodexUserText,
+  classifyUserText,
+  claudeRecordText,
+  COMPACTION_MARKER,
+  COORDINATOR_PREFIX,
+  entryOrigin,
+  entrySpans,
+  isTrusted,
+  LOCAL_COMMANDS,
+  looksLikeOwnWords,
+  ownText,
+  splitUserText,
+  toolInputText,
+  toolResultProvenance,
+  untrustedText,
+} from "./provenance.js";
+export type { MessageProvenance, Origin, SpanKind, TextSpan } from "./provenance.js";
+
 // Shared types
 export type {
   AgentType,

@@ -14,6 +14,13 @@ import { existsSync, openSync, readSync, closeSync, readdirSync, readFileSync, s
 import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { Checkpoint, CheckpointInfo, CheckpointRoot, Session, SessionEntry } from "./types.js";
+import {
+  classifyCodexUserText,
+  toolInputText,
+  toolResultProvenance,
+  type Origin,
+  type TextSpan,
+} from "./provenance.js";
 
 export interface CodexSessionReaderOptions {
   /**
@@ -49,6 +56,9 @@ export interface CodexTranscriptEntry {
   toolInput?: string;
   toolOutput?: string;
   timestamp?: string;
+  /** Who wrote it (see provenance.ts). Injected AGENTS.md and environment context are "system". */
+  origin?: Origin;
+  spans?: TextSpan[];
 }
 
 const CODEX_DIR = join(homedir(), ".codex", "sessions");
@@ -128,6 +138,7 @@ export function loadCodexSession(
 
   const content = readFileSync(file.path, "utf-8");
   const entries: CodexTranscriptEntry[] = [];
+  const calls = new Map<string, { name: string; input: unknown }>();
 
   for (const line of content.split("\n")) {
     if (!line) continue;
@@ -141,22 +152,40 @@ export function loadCodexSession(
             .map((c: any) => c.text || "")
             .join("\n");
           if (texts.trim()) {
-            entries.push({ role: p.role || "assistant", content: texts, timestamp: obj.timestamp });
+            const role = p.role || "assistant";
+            const prov = role === "user" ? codexUserProvenance(p.content) : null;
+            entries.push({
+              role,
+              content: texts,
+              timestamp: obj.timestamp,
+              origin: prov ? prov.origin : "agent",
+              spans: prov ? prov.spans : [{ origin: "agent", kind: "reply", text: texts }],
+            });
           }
         } else if (p.type === "function_call") {
+          const input = parseCodexArguments(p.arguments);
+          calls.set(p.call_id, { name: mapCodexToolName(p.name ?? ""), input: normalizeCodexToolInput(p.name ?? "", input) });
+          const text = toolInputText(normalizeCodexToolInput(p.name ?? "", input));
           entries.push({
             role: "assistant",
             content: "",
             toolName: p.name,
             toolInput: typeof p.arguments === "string" ? p.arguments.slice(0, 200) : JSON.stringify(p.arguments).slice(0, 200),
             timestamp: obj.timestamp,
+            origin: "agent",
+            spans: text ? [{ origin: "agent", kind: "tool-call", text }] : [],
           });
         } else if (p.type === "function_call_output") {
+          const content = typeof p.output === "string" ? p.output.slice(0, 500) : JSON.stringify(p.output).slice(0, 500);
+          const call = calls.get(p.call_id);
+          const prov = toolResultProvenance(call?.name, call?.input);
           entries.push({
             role: "system",
-            content: typeof p.output === "string" ? p.output.slice(0, 500) : JSON.stringify(p.output).slice(0, 500),
+            content,
             toolName: p.call_id,
             timestamp: obj.timestamp,
+            origin: prov.origin,
+            spans: content ? [{ ...prov, text: content }] : [],
           });
         }
       }
@@ -325,12 +354,15 @@ function parseCodexTranscript(content: string): SessionEntry[] {
         const output = typeof payload.output === "string"
           ? payload.output
           : JSON.stringify(payload.output);
+        const prov = toolResultProvenance(pending?.mappedName, pending?.input);
         entries.push({
           uuid: payload.call_id ?? "",
           type: "tool",
           timestamp,
           content: output.slice(0, 1000),
           toolOutput: output.slice(0, 4000),
+          origin: prov.origin,
+          spans: output ? [{ ...prov, text: output.slice(0, 4000) }] : [],
         });
         if (pending?.originalName !== "write_stdin") {
           toolCalls.delete(payload.call_id);
@@ -354,6 +386,7 @@ function normalizeCodexCustomToolCall(
   const filesAffected = extractCodexFilesAffected(originalName, input);
 
   if (!mappedName) return null;
+  const text = toolInputText(input);
   return {
     uuid: typeof raw.call_id === "string" ? raw.call_id : "",
     type: "tool",
@@ -362,6 +395,8 @@ function normalizeCodexCustomToolCall(
     toolName: mappedName,
     toolInput: input,
     filesAffected,
+    origin: "agent",
+    spans: text ? [{ origin: "agent", kind: "tool-call", text }] : [],
   };
 }
 
@@ -385,21 +420,50 @@ function normalizeCodexMessage(
   if (role === "user") {
     const prompts = texts.filter((text) => !isInjectedContext(text));
     if (prompts.length === 0) return null;
+    const spans: TextSpan[] = [];
+    for (const [i, text] of prompts.entries()) {
+      const p = classifyCodexUserText(text);
+      if (i > 0) spans.push({ origin: "user", kind: "typed", text: "\n" });
+      spans.push(...p.spans);
+    }
+    const origin: Origin = spans.some((s) => s.origin === "user" && s.text.trim())
+      ? "user"
+      : (spans.find((s) => s.origin !== "system" && s.text.trim())?.origin ?? "system");
     return {
       uuid: "",
-      type: "user",
+      type: origin === "system" ? "system" : "user",
       timestamp,
       content: prompts.join("\n"),
+      origin,
+      spans,
     };
   }
 
   if (texts.length === 0) return null;
+  const reply = texts.join("\n");
   return {
     uuid: "",
     type: "assistant",
     timestamp,
-    content: texts.join("\n"),
+    content: reply,
+    origin: "agent",
+    spans: [{ origin: "agent", kind: "reply", text: reply }],
   };
+}
+
+/** Provenance of a Codex user message, block by block: injected context is "system". */
+function codexUserProvenance(content: unknown[]): { origin: Origin; spans: TextSpan[] } {
+  const spans: TextSpan[] = [];
+  for (const block of content as Array<Record<string, unknown>>) {
+    if (!block || typeof block.text !== "string") continue;
+    if (block.type !== "input_text" && block.type !== "output_text" && block.type !== "text") continue;
+    if (spans.length) spans.push({ origin: "user", kind: "typed", text: "\n" });
+    spans.push(...classifyCodexUserText(block.text).spans);
+  }
+  const origin: Origin = spans.some((s) => s.origin === "user" && s.text.trim())
+    ? "user"
+    : (spans.find((s) => s.origin !== "system" && s.text.trim())?.origin ?? "system");
+  return { origin, spans };
 }
 
 function normalizeCodexToolCall(
@@ -420,6 +484,7 @@ function normalizeCodexToolCall(
     return { entry: null, pending };
   }
 
+  const text = toolInputText(input);
   return {
     pending,
     entry: {
@@ -430,6 +495,8 @@ function normalizeCodexToolCall(
       toolName: mappedName,
       toolInput: input,
       filesAffected,
+      origin: "agent",
+      spans: text ? [{ origin: "agent", kind: "tool-call", text }] : [],
     },
   };
 }
