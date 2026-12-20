@@ -14,6 +14,7 @@ import { runBrowse } from "./commands/browse.js";
 import { runAgents } from "./commands/agents.js";
 import { runInit } from "./commands/init.js";
 import { runDigest } from "./commands/digest.js";
+import { runAsks, runAsksDismiss } from "./commands/asks.js";
 import { runCost } from "./commands/cost.js";
 import { runExport } from "./commands/export.js";
 import { runGraph } from "./commands/graph.js";
@@ -78,6 +79,9 @@ Digest & Cost
   sheal digest                    Categorized digest of prompts (last 7 days)
   sheal digest --enrich           LLM-powered categorization
   sheal digest --compare          Diff against previous digest
+  sheal asks                      Top 10 loose ends of the last 7 days: promises, commitments, decisions
+  sheal asks --all --since 2w     Every loose end and every ask of two weeks, by status
+  sheal asks dismiss <id>         Settle a loose end for good
   sheal cost                      Token cost dashboard
   sheal cost --plan "Max 5x"     Compare against subscription plan
   sheal weekly                    Full weekly report (digest + cost)
@@ -338,6 +342,43 @@ program
       compare: opts.compare,
       enrich: opts.enrich,
     });
+  });
+
+const asksCommand = program
+  .command("asks")
+  .description("Loose ends from agent sessions: open promises, commitments and decisions, ranked (--all for every ask)")
+  .option("--since <window>", "Start of the window, by message time: 7d, 24h, 2w, '7 days' or a date", "7d")
+  .option("--until <date>", "End of the window (defaults to now)")
+  .option("-p, --project <name>", "Only projects whose name or path contains this")
+  .option("-f, --format <format>", "Output format: markdown | json", "markdown")
+  .option("--automation", "Also list task notifications and other automation", false)
+  .option("--me <name>", "Label for your own asks", "me")
+  .option("--judge", "Ask Haiku (through the claude CLI) to read what came after each loose end; with --all, also each status", false)
+  .option("--all", "Show every loose end (not just the top 10) and every ask by status", false)
+  .option("--no-world", "Skip the GitHub, git and file checks")
+  .option("--board", "Also check board threads the asks name, through .board/board show", false)
+  .action(async (opts) => {
+    await runAsks({
+      since: opts.since,
+      until: opts.until,
+      project: opts.project,
+      format: opts.format,
+      automation: opts.automation,
+      me: opts.me,
+      judge: opts.judge,
+      all: opts.all,
+      world: opts.world,
+      board: opts.board,
+    });
+  });
+
+asksCommand
+  .command("dismiss <id>")
+  .description("Settle a loose end for good (kept in ~/.sheal/asks-dismissed.jsonl, and usable as a label)")
+  .option("--label <label>", "Why: resolved, dropped, noise, or your own word", "dismissed")
+  .option("--note <text>", "A short note to keep with it")
+  .action((id: string, opts) => {
+    runAsksDismiss({ id, label: opts.label, note: opts.note });
   });
 
 program

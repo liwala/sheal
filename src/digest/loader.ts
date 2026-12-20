@@ -1,8 +1,9 @@
 /**
  * Session loader with time-window filtering.
  *
- * Scans all Claude Code, Codex, and Amp projects,
- * filters sessions by date range, and extracts user prompts with token usage.
+ * Scans all Claude Code, Codex, and Amp projects and extracts user prompts
+ * with token usage. The window applies to each message's own timestamp, so a
+ * session that started before the window still contributes its recent prompts.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -27,33 +28,54 @@ export interface LoadResult {
   agentScans: AgentScanStatus[];
 }
 
-/**
- * Parse a --since value into a Date.
- * Supports: "7 days", "1 week", "2 weeks", "1 month", "30 days", or ISO date strings.
- */
-export function parseSince(since: string): Date {
-  const now = new Date();
+const UNIT_ALIASES: Record<string, "hour" | "day" | "week" | "month"> = {
+  h: "hour", hr: "hour", hrs: "hour", hour: "hour", hours: "hour",
+  d: "day", day: "day", days: "day",
+  w: "week", wk: "week", week: "week", weeks: "week",
+  mo: "month", month: "month", months: "month",
+};
 
-  // Try relative format: "N day(s)|week(s)|month(s)"
-  const match = since.match(/^(\d+)\s*(day|week|month)s?$/i);
+/**
+ * Parse a time window start strictly. Returns null when the value is not understood.
+ * Supports: "7d", "24h", "2w", "1mo", "7 days", "1 week", "1 month", or a date ("2026-01-15").
+ */
+export function parseWindow(value: string, now: Date = new Date()): Date | null {
+  const v = value.trim();
+  const match = v.match(/^(\d+)\s*([a-z]+)$/i);
   if (match) {
     const n = parseInt(match[1], 10);
-    const unit = match[2].toLowerCase();
-    if (unit === "day") {
-      now.setDate(now.getDate() - n);
-    } else if (unit === "week") {
-      now.setDate(now.getDate() - n * 7);
-    } else if (unit === "month") {
-      now.setMonth(now.getMonth() - n);
-    }
-    return now;
+    const unit = UNIT_ALIASES[match[2].toLowerCase()];
+    if (!unit) return null;
+    const d = new Date(now.getTime());
+    if (unit === "hour") d.setTime(d.getTime() - n * 3_600_000);
+    else if (unit === "day") d.setDate(d.getDate() - n);
+    else if (unit === "week") d.setDate(d.getDate() - n * 7);
+    else d.setMonth(d.getMonth() - n);
+    return d;
   }
 
-  // Try ISO date
-  const parsed = new Date(since);
-  if (!isNaN(parsed.getTime())) return parsed;
+  // A date or timestamp. Require a leading year so "7" or "soon" are not guessed at.
+  if (/^\d{4}-\d{2}-\d{2}/.test(v)) {
+    const parsed = new Date(v);
+    if (!isNaN(parsed.getTime())) return parsed;
+  }
+  return null;
+}
+
+/**
+ * Parse a --since value into a Date.
+ * Supports everything parseWindow does; unrecognized input falls back to 7 days ago.
+ */
+export function parseSince(since: string): Date {
+  const parsed = parseWindow(since);
+  if (parsed) return parsed;
+
+  // Any other date string Date understands
+  const loose = new Date(since);
+  if (!isNaN(loose.getTime())) return loose;
 
   // Default to 7 days ago
+  const now = new Date();
   now.setDate(now.getDate() - 7);
   return now;
 }
@@ -101,38 +123,43 @@ export function loadSessionsInWindow(opts: {
     const sessions = listNativeSessionsBySlug(project.slug);
 
     for (const info of sessions) {
-      if (info.createdAt < sinceISO || info.createdAt > untilISO) continue;
+      // A session that started after the window cannot hold messages inside it.
+      if (info.createdAt > untilISO) continue;
+
+      const jsonlPath = join(homedir(), ".claude", "projects", project.slug, `${info.sessionId}.jsonl`);
+      // Nothing in a file is newer than its last write, so skip files untouched since the window opened.
+      const lastWrite = lastWriteISO(jsonlPath);
+      if (lastWrite && lastWrite < sinceISO) continue;
 
       const cp = loadNativeSessionBySlug(project.slug, info.sessionId);
       if (!cp || cp.sessions.length === 0) continue;
 
-      sessionCount++;
-      sessionsByAgent.claude++;
-
-      // Extract per-model tokens from raw JSONL
-      const jsonlPath = join(homedir(), ".claude", "projects", project.slug, `${info.sessionId}.jsonl`);
-      extractModelTokens(jsonlPath, tokens, project.name);
-
+      const sessionPrompts: RawPrompt[] = [];
       for (const session of cp.sessions) {
-        // Extract aggregated token usage
-        const tu = session.metadata.tokenUsage;
-        if (tu) {
-          addTokens(tokens, tu, "claude", project.name);
-        }
-
-        // Extract user prompts
-        for (const prompt of session.prompts) {
-          if (prompt && prompt.length > 5) {
-            prompts.push({
-              text: prompt,
-              sessionId: info.sessionId,
-              project: project.name,
-              agent: "claude",
-              timestamp: info.createdAt,
-            });
+        const userEntries = session.transcript.filter((e) => e.type === "user");
+        const timed = userEntries.some((e) => e.timestamp);
+        // Transcripts without per-message timestamps fall back to the session start.
+        const candidates = timed
+          ? userEntries.map((e) => ({ text: e.content, ts: e.timestamp ?? info.createdAt }))
+          : session.prompts.map((text) => ({ text, ts: info.createdAt }));
+        for (const { text, ts } of candidates) {
+          if (!inWindow(ts, sinceISO, untilISO)) continue;
+          if (text && text.length > 5) {
+            sessionPrompts.push({ text, sessionId: info.sessionId, project: project.name, agent: "claude", timestamp: ts });
           }
         }
       }
+
+      // Per-model tokens from the raw JSONL, counting only assistant messages inside the window.
+      const windowTokens = extractModelTokens(jsonlPath, tokens, project.name, sinceISO, untilISO);
+      const sessionTokens = windowTokens ?? wholeSessionTokensIfInside(cp.sessions[0]?.metadata.tokenUsage, info.createdAt, sinceISO);
+      const hasActivity = sessionPrompts.length > 0 || (sessionTokens?.apiCallCount ?? 0) > 0;
+      if (!hasActivity) continue;
+
+      sessionCount++;
+      sessionsByAgent.claude++;
+      prompts.push(...sessionPrompts);
+      if (sessionTokens) addTokens(tokens, sessionTokens, "claude", project.name);
     }
   }
 
@@ -154,26 +181,31 @@ export function loadSessionsInWindow(opts: {
       const sessions = listCodexSessionsForProject(project.projectPath);
 
       for (const info of sessions) {
-        if (info.createdAt < sinceISO || info.createdAt > untilISO) continue;
+        if (info.createdAt > untilISO) continue;
 
         const result = loadCodexSession(info.sessionId);
         if (!result || result.entries.length === 0) continue;
 
-        sessionCount++;
-        sessionsByAgent.codex++;
-
-        // Extract user prompts from Codex
+        // Extract user prompts from Codex, by each message's own time
+        const sessionPrompts: RawPrompt[] = [];
         for (const entry of result.entries) {
+          const ts = entry.timestamp ?? info.createdAt;
+          if (!inWindow(ts, sinceISO, untilISO)) continue;
           if (entry.role === "user" && entry.content && entry.content.length > 5) {
-            prompts.push({
+            sessionPrompts.push({
               text: entry.content,
               sessionId: info.sessionId,
               project: project.name,
               agent: "codex",
-              timestamp: info.createdAt,
+              timestamp: ts,
             });
           }
         }
+        if (sessionPrompts.length === 0) continue;
+
+        sessionCount++;
+        sessionsByAgent.codex++;
+        prompts.push(...sessionPrompts);
       }
     }
     agentScans.push({
@@ -233,17 +265,47 @@ export function loadSessionsInWindow(opts: {
 // Skip JSONL files larger than this to avoid OOM on heavy sessions
 const MAX_JSONL_SIZE = 200 * 1024 * 1024; // 200 MB
 
+function inWindow(ts: string, sinceISO: string, untilISO: string): boolean {
+  const t = Date.parse(ts);
+  if (isNaN(t)) return false;
+  return t >= Date.parse(sinceISO) && t <= Date.parse(untilISO);
+}
+
+function lastWriteISO(path: string): string | null {
+  try {
+    return statSync(path).mtime.toISOString();
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Extract per-model token usage from raw JSONL.
- * Reads assistant messages with model + usage fields.
+ * When the raw JSONL could not be scanned line by line, the whole-session total
+ * is only a fair stand-in if the whole session sits inside the window.
+ */
+function wholeSessionTokensIfInside(tu: TokenUsage | undefined, createdAt: string, sinceISO: string): TokenUsage | null {
+  return tu && createdAt >= sinceISO ? tu : null;
+}
+
+/**
+ * Extract per-model token usage from raw JSONL, counting only assistant
+ * messages whose timestamp falls inside the window.
+ * Returns the in-window totals, or null when the file was not scanned.
  * Skips files larger than MAX_JSONL_SIZE to prevent OOM.
  */
-function extractModelTokens(jsonlPath: string, summary: TokenSummary, projectName?: string): void {
-  if (!existsSync(jsonlPath)) return;
+function extractModelTokens(
+  jsonlPath: string,
+  summary: TokenSummary,
+  projectName: string | undefined,
+  sinceISO: string,
+  untilISO: string,
+): TokenUsage | null {
+  if (!existsSync(jsonlPath)) return null;
 
+  const total: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, apiCallCount: 0 };
   try {
     const size = statSync(jsonlPath).size;
-    if (size > MAX_JSONL_SIZE) return;
+    if (size > MAX_JSONL_SIZE) return null;
 
     const content = readFileSync(jsonlPath, "utf-8");
     for (const line of content.split("\n")) {
@@ -251,18 +313,24 @@ function extractModelTokens(jsonlPath: string, summary: TokenSummary, projectNam
       if (!line || !line.includes('"usage"')) continue;
       try {
         const obj = JSON.parse(line);
-        if (obj.type === "assistant" && obj.message?.model && obj.message?.usage) {
-          let model = obj.message.model as string;
-          if (model === "<synthetic>") continue;
-
-          // Detect fast mode (6x pricing multiplier)
+        if (obj.type === "assistant" && obj.message?.usage) {
+          if (typeof obj.timestamp === "string" && !inWindow(obj.timestamp, sinceISO, untilISO)) continue;
           const u = obj.message.usage;
-          if (u.speed === "fast") model = `${model}-fast`;
-
           const input = u.input_tokens ?? 0;
           const output = u.output_tokens ?? 0;
           const cacheRead = u.cache_read_input_tokens ?? 0;
           const cacheCreate = u.cache_creation_input_tokens ?? 0;
+          total.inputTokens += input;
+          total.outputTokens += output;
+          total.cacheReadTokens += cacheRead;
+          total.cacheCreationTokens += cacheCreate;
+          total.apiCallCount++;
+
+          let model = obj.message.model as string | undefined;
+          if (!model || model === "<synthetic>") continue;
+
+          // Detect fast mode (6x pricing multiplier)
+          if (u.speed === "fast") model = `${model}-fast`;
 
           if (!summary.byModel[model]) {
             summary.byModel[model] = { input: 0, output: 0, cacheRead: 0, cacheCreate: 0, apiCalls: 0 };
@@ -294,7 +362,9 @@ function extractModelTokens(jsonlPath: string, summary: TokenSummary, projectNam
     }
   } catch {
     // skip unreadable files
+    return null;
   }
+  return total;
 }
 
 function addTokens(

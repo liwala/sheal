@@ -68,6 +68,9 @@ sheal cost
 # Get a categorized digest of what you worked on
 sheal digest --since "7 days"
 
+# What you asked your agents this week that is still open
+sheal asks --since 7d
+
 # Ask a question across all your sessions
 sheal ask "what went wrong with beads?" --agent claude
 
@@ -310,6 +313,56 @@ sheal digest -f markdown -o report.md  # Export as markdown
 ```
 
 The `--enrich` flag uses Haiku to smart-categorize prompts that rule-based matching missed. The `--compare` flag finds the previous digest for the same scope and shows what changed.
+
+### `sheal asks`
+
+The loose ends in your agent sessions over a time window: promises, commitments and decisions that nothing settled, ranked, top 10 by default. `--all` lists every ask with who asked it and whether it got finished.
+
+```bash
+sheal asks                          # Top 10 loose ends of the last 7 days
+sheal asks --all                    # Every loose end, then every ask by status
+sheal asks --since 2w               # Two weeks (also 24h, "7 days", or a date like 2026-01-15)
+sheal asks -p myproject -f json     # One project, JSON for scripts
+sheal asks --board                  # Also check board threads the asks name (.board/board show)
+sheal asks --no-world               # Skip the GitHub, git and file checks
+sheal asks --judge                  # Haiku reads what came after each loose end (through the claude CLI)
+sheal asks dismiss 1a2b3c4d         # Settle one for good (--label resolved --note "...")
+```
+
+The window is by message time, not session start, so a session that has been running for a month still shows this week's asks.
+
+Who asked:
+
+- `me` (or your `--me` label): text you typed, slash commands you ran, and pasted text in your own voice, such as dictation.
+- `forwarded`: a message that is only text from elsewhere (a chat export, an email, command output), or comments other people left on your pages. A request inside it is not yours.
+- `agent`: a subagent brief or a coordinator message from one agent to another (linked to the parent session), or the prompt of a headless `claude -p` run.
+- `automation`: task notifications and other background events. Hidden unless you pass `--automation`.
+
+Tool results, skill and system text, compaction summaries and local command output are not asks.
+
+Status:
+
+- `waiting`: the agent ended on a question or an offer ("want me to...?", "confirm:", "say go", "tell me when") and no answer followed.
+- `open`: the session ended mid-work or is still running, or the agent said it would follow up and had not yet.
+- `dropped`: you said never mind or changed course, or interrupted it and never resumed.
+- `done`: a completion report followed.
+
+Loose ends need two signals. First, the rules say something is open, by what the last reply leaves behind:
+
+- `third-party-promise`: a promise to someone outside the chat ("I'll ask on #12", "follow-up PR", "I'll tell Ana"). Ranked first.
+- `commitment`: "I'll do X", "still running, I'll report back", or work that stopped mid-way.
+- `blocking-decision`: a question the work waits on (a choice, or something only you know).
+- `offer`: "want me to...?", "shall I?", or the agent's own wording suggestion. Never a loose end. Unanswered offers drop quietly after 3 days.
+
+Second, nothing after it closes it. sheal reads to the end, not just to your next message: the rest of the session, later sessions of the same project, and subagent sessions. A later message of yours on the same topic (shared issue or board ids, or distinctive words close together) closes a question; a later report that says it is done closes a commitment. Then it checks the world for what the ask names: a GitHub issue or PR that was merged, closed or got your comment (through `gh api`, read-only), a later commit that touches a named file or mentions the issue, a named file that changed, and with `--board` a board thread that is done. Each check is recorded in the JSON (`checks`), and whatever closed an ask is in `closure`.
+
+`sheal asks dismiss <id>` keeps a dismissal in `~/.sheal/asks-dismissed.jsonl` (an id prefix of 8 characters is enough), so that ask never comes back; each line doubles as a hand label for evals.
+
+Short replies such as "yes" or "go on" fold into the ask they answer. The evidence shown is the last assistant text before your next ask. The rules are heuristics, tuned for precision; expect misses. `--judge` sends each loose end, its last reply and what came after it to Haiku, which can close it or call it noise; with `--all` it also judges every status. It runs through `claude -p --no-session-persistence`, so judging leaves no new sessions behind to show up in the next scan.
+
+Obvious secrets (token prefixes such as `ghp_`, `xoxb-`, `hf_` and `sk-`, long hex and base64 runs, `TOKEN=` style assignments) are masked in the output and before anything is sent to Haiku. This is best effort, so review the output before sharing it.
+
+Sources: Claude Code (`~/.claude/projects`, including subagent transcripts) and Codex (`~/.codex/sessions`).
 
 ### `sheal cost`
 
