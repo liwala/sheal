@@ -44,7 +44,7 @@ export {
   getAmpThreadProjectPath,
   listAmpThreadFiles,
 } from "./amp.js";
-export type { AmpFileChange, AmpThread } from "./amp.js";
+export type { AmpFileChange, AmpSessionReaderOptions, AmpThread } from "./amp.js";
 
 // Gemini CLI native sessions
 export {

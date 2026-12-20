@@ -10,11 +10,25 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { homedir } from "node:os";
 import type { CheckpointInfo, NativeProject } from "./types.js";
 
-const AMP_DIR = join(homedir(), ".amp", "file-changes");
+export interface AmpSessionReaderOptions {
+  /**
+   * Explicit source root. Accepts a `.amp` directory, a `file-changes`
+   * directory, or a parent that contains `.amp` (a fake home, a pulled
+   * staging dir). Defaults to `~/.amp`.
+   */
+  root?: string;
+}
+
+function resolveAmpDir(options: AmpSessionReaderOptions = {}): string {
+  if (!options.root) return join(homedir(), ".amp", "file-changes");
+  if (basename(options.root) === "file-changes") return options.root;
+  if (existsSync(join(options.root, "file-changes"))) return join(options.root, "file-changes");
+  return join(options.root, ".amp", "file-changes");
+}
 
 export interface AmpFileChange {
   id: string;
@@ -37,8 +51,8 @@ export interface AmpThread {
 /**
  * Check if Amp file-change sessions exist.
  */
-export function hasAmpSessions(): boolean {
-  return existsSync(AMP_DIR);
+export function hasAmpSessions(options: AmpSessionReaderOptions = {}): boolean {
+  return existsSync(resolveAmpDir(options));
 }
 
 /**
@@ -121,14 +135,15 @@ function commonDirPrefix(paths: string[]): string {
 /**
  * Read all thread directories and collect thread metadata.
  */
-function collectThreads(): AmpThread[] {
-  if (!existsSync(AMP_DIR)) return [];
+function collectThreads(options: AmpSessionReaderOptions = {}): AmpThread[] {
+  const ampDir = resolveAmpDir(options);
+  if (!existsSync(ampDir)) return [];
 
   const threads: AmpThread[] = [];
 
   try {
-    for (const entry of readdirSync(AMP_DIR)) {
-      const threadDir = join(AMP_DIR, entry);
+    for (const entry of readdirSync(ampDir)) {
+      const threadDir = join(ampDir, entry);
       try {
         if (!statSync(threadDir).isDirectory()) continue;
       } catch {
@@ -180,10 +195,10 @@ function collectThreads(): AmpThread[] {
  * List all Amp projects, grouped by project path.
  * Returns NativeProject[] compatible objects.
  */
-export function listAmpProjects(): NativeProject[] {
-  if (!hasAmpSessions()) return [];
+export function listAmpProjects(options: AmpSessionReaderOptions = {}): NativeProject[] {
+  if (!hasAmpSessions(options)) return [];
 
-  const threads = collectThreads();
+  const threads = collectThreads(options);
 
   // Group threads by project path
   const byProject = new Map<string, AmpThread[]>();
@@ -215,15 +230,18 @@ export function listAmpProjects(): NativeProject[] {
  * List Amp sessions (threads) for a given project path.
  * Returns CheckpointInfo[] matching the standard session listing interface.
  */
-export function listAmpSessionsForProject(projectPath: string): CheckpointInfo[] {
-  const threads = collectThreads().filter((t) => t.projectPath === projectPath);
+export function listAmpSessionsForProject(
+  projectPath: string,
+  options: AmpSessionReaderOptions = {},
+): CheckpointInfo[] {
+  const threads = collectThreads(options).filter((t) => t.projectPath === projectPath);
 
   return threads.map((t) => {
     // Build a descriptive title
     let title: string;
     if (t.fileCount === 1) {
       // Try to get the first filename
-      const files = listAmpThreadFiles(t.threadId);
+      const files = listAmpThreadFiles(t.threadId, options);
       title = files[0]?.filePath.split("/").pop() || `1 file`;
     } else {
       title = `Modified ${t.fileCount} files`;
@@ -233,7 +251,7 @@ export function listAmpSessionsForProject(projectPath: string): CheckpointInfo[]
     }
 
     // Get file paths relative to project
-    const files = listAmpThreadFiles(t.threadId);
+    const files = listAmpThreadFiles(t.threadId, options);
     const filesTouched = files.map((f) => {
       if (f.filePath.startsWith(projectPath)) {
         return f.filePath.slice(projectPath.length + 1);
@@ -257,8 +275,8 @@ export function listAmpSessionsForProject(projectPath: string): CheckpointInfo[]
 /**
  * Get the inferred project path for an Amp thread.
  */
-export function getAmpThreadProjectPath(threadId: string): string | null {
-  const threads = collectThreads();
+export function getAmpThreadProjectPath(threadId: string, options: AmpSessionReaderOptions = {}): string | null {
+  const threads = collectThreads(options);
   const thread = threads.find((t) => t.threadId === threadId);
   return thread?.projectPath ?? null;
 }
@@ -266,8 +284,8 @@ export function getAmpThreadProjectPath(threadId: string): string | null {
 /**
  * List all file changes for a specific Amp thread.
  */
-export function listAmpThreadFiles(threadId: string): AmpFileChange[] {
-  const threadDir = join(AMP_DIR, threadId);
+export function listAmpThreadFiles(threadId: string, options: AmpSessionReaderOptions = {}): AmpFileChange[] {
+  const threadDir = join(resolveAmpDir(options), threadId);
   if (!existsSync(threadDir)) return [];
 
   const changes: AmpFileChange[] = [];
