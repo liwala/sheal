@@ -61,12 +61,16 @@ function counts(asks: Ask[], me: string) {
   return { total: asks.length, byAsker, byStatus, byClass };
 }
 
+/** Shown instead of text pasted or forwarded with an ask: it is not the person's, so it is never repeated. */
+export const FORWARDED_NOTE = "pasted or forwarded text (not shown)";
+
 export function formatAsksJSON(report: AsksReport): string {
   const asks = report.asks.map(({ next: _next, ...a }) => ({
     ...a,
     asker: askerLabel(a, report.me),
     text: redactSecrets(squeeze(a.text, 1000, 0)),
-    forwarded: a.forwarded ? redactSecrets(head(a.forwarded, 300)) : undefined,
+    // Text from elsewhere is never repeated: only that the message carried some.
+    forwarded: a.forwarded ? FORWARDED_NOTE : undefined,
     followUps: a.followUps.map((f) => redactSecrets(head(f, 200))),
     evidence: redactSecrets(squeeze(a.evidence, 150, 600)),
     reason: redactSecrets(a.reason),
@@ -205,7 +209,7 @@ export function formatAsksMarkdown(report: AsksReport): string {
       const session = a.parentSessionId ? `\`${a.parentSessionId.slice(0, 8)}\` subagent` : `\`${a.sessionId.slice(0, 8)}\``;
       lines.push(`- **${fmtTime(a.timestamp)}** · ${who} · ${a.agent} · ${a.project} · ${session}`);
       lines.push(`  - Ask: ${redactSecrets(head(a.text, 240))}`);
-      if (a.forwarded) lines.push(`  - Forwarded with it: ${redactSecrets(head(a.forwarded, 100))}`);
+      if (a.forwarded) lines.push(`  - With it: ${FORWARDED_NOTE}`);
       if (a.followUps.length > 0) {
         lines.push(`  - Then: ${a.followUps.slice(-3).map((f) => `"${redactSecrets(head(f, 60))}"`).join(", ")}`);
       }

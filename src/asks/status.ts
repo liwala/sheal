@@ -1,9 +1,12 @@
 /**
  * Turn an ordered conversation into asks with a status.
  *
- * Each primary ask (the person's own, forwarded, or an agent's brief) owns the
+ * Each primary ask (the person's own, or an agent's brief) owns the
  * window of events up to the next primary ask. Automation (task notifications)
  * never splits a window: it is work happening on behalf of the ask before it.
+ * A message that is only forwarded text (a paste, a chat export, other
+ * people's comments) closes the window before it but is never an ask: a
+ * request inside text from elsewhere is not the person's.
  */
 
 export type Asker = "me" | "forwarded" | "agent" | "automation";
@@ -175,7 +178,8 @@ function judge(thread: Thread, hasNext: boolean, sessionActive: boolean): Verdic
 
 function toBuilt(thread: Thread, status: AskStatus, reason: string, next?: Thread): BuiltAsk {
   return {
-    next: thread.dropSignal ?? next?.ask.text,
+    // Forwarded text never reaches the judge as something the person said next.
+    next: thread.dropSignal ?? (next?.ask.asker === "forwarded" ? "(pasted text from elsewhere, not shown)" : next?.ask.text),
     id: thread.ask.id,
     asker: thread.ask.asker,
     text: thread.ask.text,
@@ -225,7 +229,9 @@ export function buildAsks(events: ConversationEvent[], opts: BuildOptions): Buil
 
     if (ev.type === "ask") {
       currentAutomation = undefined;
-      if (current && !sink) {
+      // Forwarded text is never an ask, a follow-up or a drop: it only closes the window
+      // of the ask before it, so the agent's reply to the paste is not counted there.
+      if (current && !sink && ev.asker !== "forwarded") {
         if (answersOffer(current, ev)) {
           current.followUps.push(ev.text.trim());
           continue;
@@ -251,7 +257,7 @@ export function buildAsks(events: ConversationEvent[], opts: BuildOptions): Buil
     if (current && !sink) current.window.push(ev);
   }
 
-  const built = resolve(threads, opts.sessionActive);
+  const built = resolve(threads, opts.sessionActive).filter((a) => a.asker !== "forwarded");
   if (opts.includeAutomation && automation.length > 0) {
     built.push(...resolve(automation, false, "done"));
     built.sort((a, b) => a.ts.localeCompare(b.ts));

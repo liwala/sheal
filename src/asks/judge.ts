@@ -40,10 +40,15 @@ function squeeze(text: string, head: number, tail: number): string {
 /** How every judge prompt starts, so sheal never reads its own prompts back as asks. */
 export const JUDGE_PROMPT_HEAD = "You review requests that a person (or an agent) made to AI coding agents";
 
+/** JSON for a data block: "<" escaped, so quoted text cannot open or close a tag around it. */
+function dataJSON(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+}
+
 export function buildJudgePrompt(batch: Array<{ id: number; ask: Ask }>): string {
   const items = batch
     .map(({ id, ask }) =>
-      JSON.stringify({
+      dataJSON({
         id,
         asker: ask.asker === "agent" ? "agent" : "person",
         request: squeeze(ask.text, 300, 200),
@@ -149,7 +154,7 @@ function afterContext(ask: Ask, timeline: TimelineEntry[], corpus: ReturnType<ty
 export function buildLooseEndPrompt(batch: Array<{ id: number; ask: Ask; after: string[]; elsewhere: string[] }>): string {
   const items = batch
     .map(({ id, ask, after, elsewhere }) =>
-      JSON.stringify({
+      dataJSON({
         id,
         kind: ask.class,
         request: squeeze(ask.text, 300, 150),

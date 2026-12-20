@@ -129,7 +129,8 @@ function addToTimeline(
   const from = since.toISOString();
   for (const e of events) {
     if (e.ts < from) continue;
-    if (e.type === "ask" && (e.asker === "me" || e.asker === "forwarded")) {
+    // Only her own words can settle a loose end; forwarded text never speaks for her.
+    if (e.type === "ask" && e.asker === "me") {
       timeline.push({ ts: e.ts, role: "her", text: e.text, ...where });
     } else if (e.type === "assistant-text" && e.text.trim()) {
       timeline.push({ ts: e.ts, role: "assistant", text: e.text, ...where });
